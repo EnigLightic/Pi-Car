@@ -2,6 +2,7 @@
 set -eu
 # 脚本自身所在目录就是 web 目录（仓库即运行目录，不再写死绝对路径）。
 project=$(cd "$(dirname "$0")" && pwd -P)
+code=$(dirname "$project")
 motor_unit=cherry5-drive-motor
 web_unit=cherry5-drive-web
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--with-camera" ]; }; then
@@ -16,7 +17,7 @@ if ! systemctl is-active --quiet "$motor_unit"; then
     fi
     systemd-run --collect --unit="$motor_unit" -p Type=exec \
         -p StandardOutput=append:/run/cherry5-drive-motor.log \
-        "$project/task26_motor" --local-only 2001
+        "$code/motor/task26_motor" --local-only 2001
 fi
 if ! systemctl is-active --quiet "$web_unit"; then
     systemd-run --collect --unit="$web_unit" -p Type=exec -p User=root -p 'SupplementaryGroups=gpio i2c video' \

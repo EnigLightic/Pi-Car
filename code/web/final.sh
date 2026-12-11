@@ -20,7 +20,7 @@ web_unit=cherry5-drive-web
 #     把 ir_car.c 改成 new_name.c → 二进制自动变成 new_name
 #     （脚本会按需重新编译，并把新路径传给网页后台）
 # ─────────────────────────────────────────────────────────────
-ir_source=$code/ir_car.c
+ir_source=$code/remote/ir_car.c
 # ─────────────────────────────────────────────────────────────
 ir_program=${ir_source%.c}
 
@@ -62,7 +62,7 @@ if ! systemctl is-active --quiet "$motor_unit"; then
     fi
     systemd-run --collect --unit="$motor_unit" -p Type=exec \
         -p StandardOutput=append:/run/cherry5-drive-motor.log \
-        "$project/task26_motor" --local-only 2001
+        "$code/motor/task26_motor" --local-only 2001
 fi
 
 # 4) 网页与红外遥控。程序路径变了就重启网页单元，让新程序生效。

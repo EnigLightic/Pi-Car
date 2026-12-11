@@ -25,7 +25,8 @@ COMMANDS = {"ONA", "ONB", "ONC", "OND", "ONE", "ONM", "ONN", "ONO", "ONP",
             "ONQ", "ONS", "ONT"}
 MOTION_TIMEOUT = 0.45
 SESSION_TIMEOUT = 1.5
-PLAYER = Path(__file__).with_name("alarm_music").resolve()
+CODE = Path(__file__).resolve().parent.parent
+PLAYER = CODE / "sound" / "alarm_music"
 # xj1.c prints without fflush; a pipe would hide its startup lines until exit.
 STDBUF = shutil.which("stdbuf")
 
@@ -36,13 +37,10 @@ RESUME_COMMAND = b"ONY"
 MODE_GRACE = 0.15
 MODE_STOP_GRACE = 3.0
 MODE_MAX_SECONDS = 600.0
-# The repository is also the runtime tree: the mode binaries sit one level
-# above this file (.../code/), so nothing here depends on an absolute path.
-CODE = Path(__file__).resolve().parent.parent
 MODES = {
-    "xj1": ("循迹", str(CODE / "xj1")),
-    "bz": ("红外避障", str(CODE / "bz")),
-    "csbbz": ("超声波避障", str(CODE / "csbbz")),
+    "xj1": ("循迹", str(CODE / "trace" / "xj1")),
+    "bz": ("红外避障", str(CODE / "avoid" / "bz")),
+    "csbbz": ("超声波避障", str(CODE / "avoid" / "csbbz")),
 }
 
 # The MJPEG streamer is started as a child so the page can switch it on and
