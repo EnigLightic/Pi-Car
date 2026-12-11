@@ -1,0 +1,17 @@
+bin/
+*.o
+__pycache__/
+*.pyc
+.venv/
+.*-backup.*/
+.before-modes-*/
+.before-runnable-*/
+.beep-*/
+.control8200-*/
+.only8200-*/
+.task26-*/
+.taunt-*/
+.timeout-*/
+.ir-car-before-numeric.*/
+*.whl
+*.log

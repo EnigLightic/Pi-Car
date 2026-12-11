@@ -36,10 +36,13 @@ RESUME_COMMAND = b"ONY"
 MODE_GRACE = 0.15
 MODE_STOP_GRACE = 3.0
 MODE_MAX_SECONDS = 600.0
+# The repository is also the runtime tree: the mode binaries sit one level
+# above this file (.../code/), so nothing here depends on an absolute path.
+CODE = Path(__file__).resolve().parent.parent
 MODES = {
-    "xj1": ("循迹", "/home/pi/code/xj1"),
-    "bz": ("红外避障", "/home/pi/code/bz"),
-    "csbbz": ("超声波避障", "/home/pi/code/csbbz"),
+    "xj1": ("循迹", str(CODE / "xj1")),
+    "bz": ("红外避障", str(CODE / "bz")),
+    "csbbz": ("超声波避障", str(CODE / "csbbz")),
 }
 
 # The MJPEG streamer is started as a child so the page can switch it on and
@@ -468,7 +471,7 @@ class ModeRunner:
             command = [STDBUF, "-oL", "-eL"] + command
         try:
             self.process = await asyncio.create_subprocess_exec(
-                *command, cwd="/home/pi/code",
+                *command, cwd=str(CODE),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
