@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <string.h>
+#include <unistd.h>
 
 #include <softPwm.h>
 #include <wiringPi.h>
@@ -13,7 +17,7 @@
 /* 引脚使用 wiringPiSetup() 的 WiringPi 编号。 */
 #define TRIG 28
 #define ECHO 29
-#define MUSIC_PROGRAM "/home/pi/code/fmq"
+#define MUSIC_RELATIVE "../sound/fmq"  /* 相对可执行文件所在目录 */
 
 /* 电机引脚按本次截图的完整接线表。A 路左轮，B 路右轮。 */
 #define PWM_A 1
@@ -48,6 +52,33 @@ static void request_stop(int signal_number)
     stop_requested = 1;
 }
 
+/* 按可执行文件自身位置解析音乐程序，避免依赖启动时的工作目录。 */
+static const char *music_program(void)
+{
+    static char path[PATH_MAX];
+    static bool resolved = false;
+
+    if (!resolved) {
+        char exe[PATH_MAX];
+        ssize_t length = readlink("/proc/self/exe", exe, sizeof exe - 1);
+
+        if (length > 0) {
+            char *slash;
+
+            exe[length] = '\0';
+            slash = strrchr(exe, '/');
+            if (slash != NULL) {
+                *slash = '\0';
+            }
+            snprintf(path, sizeof path, "%s/%s", exe, MUSIC_RELATIVE);
+        } else {
+            snprintf(path, sizeof path, "%s", MUSIC_RELATIVE);
+        }
+        resolved = true;
+    }
+    return path;
+}
+
 static void update_music(bool requested)
 {
     if (music_pid > 0) {
@@ -74,13 +105,13 @@ static void update_music(bool requested)
     }
 
     if (music_pid == 0 && !music_attempted) {
-        char *music_args[] = { MUSIC_PROGRAM, NULL };
+        char *music_args[] = { (char *)music_program(), NULL };
         pid_t child;
 
         music_attempted = true;
-        const int error = posix_spawn(&child, MUSIC_PROGRAM, NULL, NULL, music_args, environ);
+        const int error = posix_spawn(&child, music_program(), NULL, NULL, music_args, environ);
         if (error != 0) {
-            fprintf(stderr, "Could not start %s: %s\n", MUSIC_PROGRAM, strerror(error));
+            fprintf(stderr, "Could not start %s: %s\n", music_program(), strerror(error));
         } else {
             music_pid = child;
             music_stopping = false;
