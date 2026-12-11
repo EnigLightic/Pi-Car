@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4f4ee">
+<title>cherry5 · 小车遥控</title>
+<style>
+* { box-sizing: border-box; }
+:root { color-scheme: light; font-family: "Instrument Sans", "Microsoft YaHei", system-ui, sans-serif; color: #172924; }
+body { margin: 0; min-height: 100svh; background: #f4f4ee; }
+main { width: min(100% - 32px, 440px); margin: 0 auto; padding: clamp(20px, 6vh, 56px) 0 26px; }
+header, .connect-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+header { border-bottom: 1px solid #c8cebf; padding-bottom: 14px; }
+.host { font: 700 20px/1.2 "IBM Plex Mono", monospace; letter-spacing: -.06em; }
+.state { font-size: 13px; font-weight: 600; }
+.state::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: #849085; }
+body.online .state::before { background: #2e895a; }
+h1 { font-size: clamp(32px, 6vw, 44px); letter-spacing: -.045em; margin: 24px 0 6px; line-height: 1.16; }
+p { margin: 0; color: #4e6054; line-height: 1.6; font-size: 15px; }
+button { cursor: pointer; font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
+button:focus-visible { outline: 3px solid #0f9062; outline-offset: 3px; }
+.connect-row { margin: 20px 0 16px; min-height: 42px; }
+#connect { border: 1px solid #9aa698; background: transparent; border-radius: 22px; padding: 8px 17px; font-weight: 650; }
+#msg { text-align: right; font-size: 13px; }
+.pad { display: grid; grid-template-columns: repeat(3,1fr); gap: 9px; padding: clamp(12px,4vw,22px); border-radius: 26px; background: #233a32; box-shadow: 0 8px 24px #20352b1c; user-select: none; -webkit-user-select: none; touch-action: none; }
+.pad button { min-height: 66px; aspect-ratio: 1.22; border: 1px solid #ffffff24; border-radius: 15px; color: #f7fcf4; background: #385247; display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; font-size: 14px; font-weight: 600; touch-action: none; }
+.pad button:disabled { opacity: .57; cursor: default; }
+.pad button.active { background: #b8eed1; color: #14372a; }
+.pad [data-cmd="ONA"] { grid-area: 1 / 2; }
+.pad [data-cmd="ONC"] { grid-area: 2 / 1; }
+.pad [data-cmd="ONE"] { grid-area: 2 / 2; background: #813e32; }
+.pad [data-cmd="OND"] { grid-area: 2 / 3; }
+.pad [data-cmd="ONB"] { grid-area: 3 / 2; }
+.arrow { width: 16px; height: 16px; border: solid currentColor; border-width: 3px 3px 0 0; margin: 4px; transform: rotate(-45deg); }
+.back { transform: rotate(135deg); } .left { transform: rotate(-135deg); } .right { transform: rotate(45deg); }
+.square { width: 16px; height: 16px; margin: 4px; background: currentColor; border-radius: 3px; }
+.keys { text-align: center; font-size: 13px; margin-top: 14px; }
+@media (pointer: coarse) { .keys { display: none; } }
+@media (max-height: 620px) and (min-width: 560px) { main { padding-top: 10px; } h1 { margin-top: 10px; } .pad button { min-height: 48px; aspect-ratio: 2.5; } }
+</style>
+</head>
+<body><main>
+<header><span class="host">cherry5</span><span class="state" id="state" role="status">未连接</span></header>
+<h1>小车遥控</h1>
+<p>按住方向键行驶，松开即停车。</p>
+<div class="connect-row"><button type="button" id="connect">连接小车</button><p id="msg" role="status"></p></div>
+<section class="pad" aria-label="行驶方向">
+  <button disabled data-cmd="ONA"><i class="arrow"></i>前进</button>
+  <button disabled data-cmd="ONC"><i class="arrow left"></i>左转</button>
+  <button disabled data-cmd="ONE"><i class="square"></i>停车</button>
+  <button disabled data-cmd="OND"><i class="arrow right"></i>右转</button>
+  <button disabled data-cmd="ONB"><i class="arrow back"></i>后退</button>
+</section>
+<p class="keys">电脑可用 ↑ ↓ ← → 操作，空格停车。</p>
+</main>
+<script>
+const connect = document.querySelector("#connect");
+const state = document.querySelector("#state");
+const message = document.querySelector("#msg");
+const buttons = [...document.querySelectorAll("[data-cmd]")];
+const keys = {ArrowUp:"ONA", ArrowDown:"ONB", ArrowLeft:"ONC", ArrowRight:"OND"};
+let ws = null, online = false, timer = 0, pending = 0, lastAck = 0;
+let held = null, command = "ONE";
+const motionTimeout = 450, sessionTimeout = 1500;
+let releaseToken = null, needsRelease = false;
+
+function paint() {
+  for (const button of buttons) {
+    button.disabled = !online;
+    button.classList.toggle("active", online && held !== null && !needsRelease && button.dataset.cmd === command);
+  }
+}
+function pauseMotion() {
+  command = "ONE";
+  needsRelease = held !== null;
+  if (needsRelease) message.textContent = "已暂停，请松开再按";
+  paint();
+}
+function releasePause() {
+  if (online && releaseToken !== null && held === null) {
+    ws.send("release " + releaseToken);
+    releaseToken = null;
+  }
+}
+function send(force = false) {
+  if (!online || ws.readyState !== WebSocket.OPEN) return;
+  const elapsed = performance.now() - lastAck;
+  if (elapsed >= sessionTimeout) {
+    disconnect(4002);
+    return;
+  }
+  if (elapsed >= motionTimeout && command !== "ONE") {
+    pauseMotion();
+    force = true;
+  }
+  if (!pending || force) {
+    ws.send(command);
+    pending++;
+  }
+}
+function stop() {
+  held = null;
+  command = "ONE";
+  needsRelease = false;
+  paint();
+  send(true);
+  releasePause();
+}
+function press(source, cmd) {
+  if (!online || held !== null) return;
+  held = source;
+  command = cmd;
+  paint();
+  send();
+}
+function disconnect(code = 1000) {
+  if (!ws) return;
+  if (ws.readyState === WebSocket.OPEN) ws.send("ONE");
+  online = false;
+  held = null;
+  command = "ONE";
+  clearInterval(timer);
+  paint();
+  ws.close(code);
+}
+connect.onclick = () => {
+  if (ws) { disconnect(); return; }
+  state.textContent = "连接中";
+  message.textContent = "";
+  connect.disabled = true;
+  ws = new WebSocket("ws://" + location.host + "/control");
+  ws.onmessage = event => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (event.data === "ready") {
+      online = true;
+      needsRelease = false;
+      releaseToken = null;
+      pending = 0;
+      lastAck = performance.now();
+      state.textContent = "已连接";
+      connect.textContent = "断开连接";
+      connect.disabled = false;
+      document.body.classList.add("online");
+      paint();
+      send();
+      timer = setInterval(send, 100);
+    } else if (event.data.startsWith("pause ") && online) {
+      releaseToken = event.data.slice(6);
+      pauseMotion();
+      releasePause();
+    } else if (event.data.startsWith("ack ") && online) {
+      pending = Math.max(0, pending - 1);
+      const now = performance.now();
+      if (now - lastAck >= sessionTimeout) { disconnect(4002); return; }
+      if (now - lastAck >= motionTimeout && command !== "ONE") pauseMotion();
+      lastAck = now;
+      if (needsRelease) return;
+      const acknowledged = event.data.slice(4);
+      const button = buttons.find(b => b.dataset.cmd === acknowledged);
+      const label = acknowledged === "ONE" ? "已发送停车" : button.textContent.trim();
+      if (message.textContent !== label) message.textContent = label;
+    }
+  };
+  ws.onclose = event => {
+    online = false;
+    held = null;
+    command = "ONE";
+    clearInterval(timer);
+    ws = null;
+    connect.disabled = false;
+    connect.textContent = "连接小车";
+    state.textContent = "未连接";
+    message.textContent = ({
+      4001:"已有其他页面在遥控", 4002:"控制超时，请重新连接",
+      4003:"电机服务忙或未启动", 1006:"连接中断，请重新连接"
+    })[event.code] || "已断开";
+    document.body.classList.remove("online");
+    paint();
+  };
+};
+for (const button of buttons) {
+  button.oncontextmenu = event => event.preventDefault();
+  button.onpointerdown = event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    if (button.dataset.cmd === "ONE") { stop(); return; }
+    button.setPointerCapture(event.pointerId);
+    press(event.pointerId, button.dataset.cmd);
+  };
+  const release = event => { if (held === event.pointerId) stop(); };
+  button.onpointerup = button.onpointercancel = button.onlostpointercapture = release;
+}
+document.querySelector('[data-cmd="ONE"]').onclick = stop;
+window.addEventListener("keydown", e => {
+  if (!online || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.code !== "Space" && !keys[e.key]) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === "Space") stop();
+  else press(e.key, keys[e.key]);
+});
+window.addEventListener("keyup", e => { if (held === e.key) stop(); });
+window.addEventListener("blur", () => disconnect());
+window.addEventListener("pagehide", () => disconnect());
+document.addEventListener("visibilitychange", () => { if (document.hidden) disconnect(); });
+</script>
+</body></html>
