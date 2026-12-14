@@ -66,6 +66,9 @@ CAPTURE_RETRIES = 5
 CAPTURE_RETRY_DELAY = 0.3
 CAPTURE_WARMUP = 2.5
 CAPTURE_TIMEOUT = 15
+# Uploading runs git add/commit/push from the service account; the key in
+# /root/.ssh is used by the root-owned service, so HOME must stay /root.
+PUBLISH_TIMEOUT = 60
 CAPTURE_KEEP = 30
 # fswebcam grabs the first buffer, which is uninitialised white on this camera:
 # -S 15 skips fifteen frames and -D 2 waits two seconds before the real frame.
@@ -213,6 +216,77 @@ async def capture_and_report(ws, camera):
         message = "capture error " + (str(error) or "拍照失败")
     else:
         message = "capture saved captures/" + name
+    try:
+        await ws.send(message)
+    except (ConnectionClosed, OSError):
+        pass
+
+
+def last_line(text):
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+class Publisher:
+    """Commit the photos under resources/ and push them to origin.
+
+    git runs in its own task so the drive loop keeps answering heartbeats while
+    the upload is in flight.
+    """
+
+    def __init__(self):
+        self.task = None
+        self.second = None
+
+    def busy(self):
+        return self.task is not None and not self.task.done()
+
+    async def _git(self, *args):
+        environment = dict(os.environ, HOME="/root", GIT_TERMINAL_PROMPT="0",
+                           GIT_SSH_COMMAND="ssh -o BatchMode=yes")
+        process = await asyncio.create_subprocess_exec(
+            "git", "-C", str(CODE.parent), *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=environment)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), PUBLISH_TIMEOUT)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+        return process.returncode, output.decode("utf-8", "replace").strip()
+
+    async def publish(self, stamp):
+        code, output = await self._git("status", "--porcelain", "--", "resources")
+        if code != 0:
+            raise OSError(last_line(output) or "git status 失败")
+        updated = bool(output)
+        if updated:
+            code, output = await self._git("add", "-A", "--", "resources")
+            if code != 0:
+                raise OSError(last_line(output) or "git add 失败")
+            code, output = await self._git(
+                "commit", "-m", f"picture(s) uplode:{stamp}", "--", "resources")
+            if code != 0:
+                raise OSError(last_line(output) or "git commit 失败")
+        code, output = await self._git("push")
+        if code != 0:
+            raise OSError(last_line(output) or "git push 失败")
+        if not updated:
+            return ""
+        code, output = await self._git("rev-parse", "--short", "HEAD")
+        return output if code == 0 else "?"
+
+
+async def publish_and_report(ws, publisher, stamp):
+    try:
+        short = await publisher.publish(stamp)
+    except (OSError, TimeoutError) as error:
+        message = "publish error " + (str(error) or "上传失败")
+    else:
+        message = "publish done " + short if short else "publish up-to-date"
     try:
         await ws.send(message)
     except (ConnectionClosed, OSError):
@@ -753,7 +827,8 @@ class ModeRunner:
                 await asyncio.gather(self.task, return_exceptions=True)
 
 
-async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None, ir=None):
+async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None,
+                  ir=None, publisher=None):
     loop = asyncio.get_running_loop()
     last = loop.time()
     previous = "ONE"
@@ -848,6 +923,21 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
                 continue
             camera.capture_task = asyncio.create_task(capture_and_report(ws, camera))
             continue
+        if isinstance(msg, str) and msg == "publish":
+            last = now
+            if publisher is None:
+                await ws.send("publish error 该端口不支持上传")
+                continue
+            if publisher.busy():
+                await ws.send("publish error 正在上传")
+                continue
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            if publisher.second == stamp:
+                await ws.send("publish error 同一秒内不能重复上传")
+                continue
+            publisher.second = stamp
+            publisher.task = asyncio.create_task(publish_and_report(ws, publisher, stamp))
+            continue
         last = now
         if msg == release_message:
             release_message = None
@@ -871,6 +961,7 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
         import gimbal  # fail at startup if the integrated service lacks its driver
     owner = asyncio.Lock()
     camera = Camera()
+    publisher = Publisher()
     ir = IrRemote(ir_program) if ir_program else None
 
     async def handle(ws):
@@ -900,7 +991,7 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
                 alarm_task = asyncio.create_task(alarm.run(ws))
                 if integrated:
                     mode = ModeRunner(ws, writer)
-                pump = asyncio.create_task(forward(ws, writer, alarm, gimbal_session, mode, camera, ir))
+                pump = asyncio.create_task(forward(ws, writer, alarm, gimbal_session, mode, camera, ir, publisher))
                 tasks.append(pump)
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 if peer in done:

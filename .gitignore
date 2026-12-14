@@ -15,4 +15,3 @@ __pycache__/
 .ir-car-before-numeric.*/
 *.whl
 *.log
-resources/*.jpg

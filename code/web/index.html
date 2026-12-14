@@ -63,8 +63,10 @@ button:focus-visible { outline: 3px solid #0f9062; outline-offset: 3px; }
 .captures:empty { display: none; }
 .captures a { flex: 0 0 auto; }
 .captures img { width: 88px; height: 66px; object-fit: cover; display: block; border-radius: 10px; border: 1px solid #c8cebf; background: #233a32; }
-#captureNote { margin-top: 8px; font-size: 13px; }
-#captureNote:empty { display: none; }
+.camera-service .actions { flex-wrap: wrap; }
+.camera-service .actions button { flex: 1 1 42%; }
+#captureNote, #publishNote { margin-top: 8px; font-size: 13px; }
+#captureNote:empty, #publishNote:empty { display: none; }
 .combined .gimbal-panel { margin: 0; }
 @media (max-width: 759px) {
   .combined main { padding-top: 14px; }
@@ -111,8 +113,10 @@ button:focus-visible { outline: 3px solid #0f9062; outline-offset: 3px; }
 <button type="button" id="cameraOn" disabled>启动视频服务</button>
 <button type="button" id="cameraOff" disabled>停止视频服务</button>
 <button type="button" id="capture" disabled>拍照</button>
+<button type="button" id="publish" disabled>上传到 GitHub</button>
 </div>
 <p id="captureNote" role="status"></p>
+<p id="publishNote" role="status"></p>
 <div class="captures" id="captures" aria-label="已拍照片"></div>
 </section>
 <div class="controls">
@@ -178,9 +182,12 @@ const cameraServiceHint = cameraServiceNote.textContent;
 const captureButton = document.querySelector("#capture");
 const captureNote = document.querySelector("#captureNote");
 const captures = document.querySelector("#captures");
+const publishButton = document.querySelector("#publish");
+const publishNote = document.querySelector("#publishNote");
 let cameraState = "unknown";
 let frameCheck = 0;
 let capturePending = false;
+let publishPending = false;
 
 function closeCamera(error = "") {
   clearInterval(frameCheck);
@@ -266,6 +273,13 @@ captureButton.onclick = () => {
   paint();
   ws.send("capture");
 };
+publishButton.onclick = () => {
+  if (!online || publishPending) return;
+  publishPending = true;
+  publishNote.textContent = "上传中…";
+  paint();
+  ws.send("publish");
+};
 let alarmPlaying = false, alarmPending = false;
 let beepPending = false;
 let ws = null, online = false, timer = 0, pending = 0, lastAck = 0;
@@ -292,6 +306,8 @@ function paint() {
   cameraOff.disabled = !online || capturePending || cameraState !== "running";
   captureButton.disabled = !online || capturePending;
   captureButton.textContent = capturePending ? "拍照中…" : "拍照";
+  publishButton.disabled = !online || publishPending;
+  publishButton.textContent = publishPending ? "上传中…" : "上传到 GitHub";
   cameraServiceState.textContent = !online ? "未连接" : ({
     running: "运行中 · 8080", starting: "启动中…",
     external: "外部服务占用", stopped: "未启动"
@@ -436,6 +452,16 @@ connect.onclick = () => {
         captureNote.textContent = event.data.slice(14).trim() || "拍照失败";
       }
       paint();
+    } else if (event.data.startsWith("publish ") && online) {
+      publishPending = false;
+      if (event.data.startsWith("publish done ")) {
+        publishNote.textContent = "已上传 " + event.data.slice(13).trim();
+      } else if (event.data === "publish up-to-date") {
+        publishNote.textContent = "没有新照片，仓库已是最新";
+      } else {
+        publishNote.textContent = event.data.slice(14).trim() || "上传失败";
+      }
+      paint();
     } else if (event.data.startsWith("ack ") && online) {
       pending = Math.max(0, pending - 1);
       const now = performance.now();
@@ -454,6 +480,8 @@ connect.onclick = () => {
     alarmPlaying = alarmPending = beepPending = false;
     capturePending = false;
     captureNote.textContent = "";
+    publishPending = false;
+    publishNote.textContent = "";
     alarmError.textContent = "";
     gimbalPending = null;
     centerNeeded = false;
@@ -526,7 +554,7 @@ for (const button of buttons) {
 document.querySelector('[data-cmd="ONE"]').onclick = stop;
 window.addEventListener("keydown", e => {
   if (!online || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.code === "Space" && (e.target === alarmButton || e.target === beepButton || e.target === cameraToggle || e.target === captureButton || e.target.closest("[data-gimbal]")) && held === null) return;
+  if (e.code === "Space" && (e.target === alarmButton || e.target === beepButton || e.target === cameraToggle || e.target === captureButton || e.target === publishButton || e.target.closest("[data-gimbal]")) && held === null) return;
   if (e.code !== "Space" && !keys[e.key]) return;
   e.preventDefault();
   if (e.repeat) return;
