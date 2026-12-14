@@ -7,8 +7,10 @@ import json
 import os
 import shutil
 import signal
+import tempfile
 import threading
 from contextlib import AsyncExitStack
+from datetime import datetime
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
@@ -51,6 +53,166 @@ CAMERA_PORT = 8080
 CAMERA_INPUT = f"./input_uvc.so -d {CAMERA_DEVICE} -r 640x480 -f 15 -y -q 75 -n"
 CAMERA_OUTPUT = f"./output_http.so -p {CAMERA_PORT} -w ./www -n"
 CAMERA_GRACE = 0.9
+# Snapshot capture. The streamer serves single frames on /?action=snapshot, but
+# its very first frame after startup is a blank ~5 KB JPEG, so a frame is only
+# accepted when it is a complete JPEG above MIN_BYTES; the rest are retried.
+CAPTURES = Path(__file__).with_name("captures")
+CAPTURE_MIN_BYTES = 12_000
+CAPTURE_RETRIES = 5
+CAPTURE_RETRY_DELAY = 0.3
+CAPTURE_WARMUP = 2.5
+CAPTURE_TIMEOUT = 15
+CAPTURE_KEEP = 30
+# fswebcam grabs the first buffer, which is uninitialised white on this camera:
+# -S 15 skips fifteen frames and -D 2 waits two seconds before the real frame.
+FSWEBCAM = shutil.which("fswebcam") or "/usr/bin/fswebcam"
+FSWEBCAM_ARGS = ("-r", "640x480", "-S", "15", "-D", "2", "--no-banner")
+
+
+def jpeg_frame(data):
+    """Return data when it is a complete, non-blank JPEG, else None."""
+    if len(data) < CAPTURE_MIN_BYTES:
+        return None
+    if not data.startswith(b"\xff\xd8\xff") or not data.rstrip().endswith(b"\xff\xd9"):
+        return None
+    return data
+
+
+def capture_files(limit=CAPTURE_KEEP):
+    try:
+        names = sorted((path.name for path in CAPTURES.glob("*.jpg")), reverse=True)
+    except OSError:
+        return []
+    return names[:limit]
+
+
+def save_capture(data):
+    CAPTURES.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for index in range(1, 100):
+        name = f"{stamp}-{index:02d}.jpg"
+        try:
+            with open(CAPTURES / name, "xb") as handle:
+                handle.write(data)
+        except FileExistsError:
+            continue
+        return name
+    raise OSError("文件名冲突，请稍后再试")
+
+
+async def snapshot_frame():
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection("127.0.0.1", CAMERA_PORT), 1)
+    try:
+        writer.write(b"GET /?action=snapshot HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        await writer.drain()
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+        except (TimeoutError, asyncio.IncompleteReadError,
+                asyncio.LimitOverrunError):
+            return None
+        length = None
+        for line in head.decode("latin-1").split("\r\n")[1:]:
+            if line.lower().startswith("content-length:"):
+                try:
+                    length = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    length = None
+        if b" 200 " not in head.split(b"\r\n", 1)[0]:
+            return None
+        try:
+            if length is not None:
+                body = await asyncio.wait_for(reader.readexactly(length), 3)
+            else:
+                # output_http.so replies "Connection: close" without a length.
+                chunks = []
+                while True:
+                    chunk = await asyncio.wait_for(reader.read(65536), 3)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                body = b"".join(chunks)
+        except (TimeoutError, asyncio.IncompleteReadError):
+            return None
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+    return jpeg_frame(body)
+
+
+async def fswebcam_frame():
+    if not os.path.exists(CAMERA_DEVICE):
+        raise OSError("摄像头设备不存在")
+    if not os.access(FSWEBCAM, os.X_OK):
+        raise OSError("未安装 fswebcam")
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as handle:
+        path = Path(handle.name)
+    try:
+        process = await asyncio.create_subprocess_exec(
+            FSWEBCAM, "-d", CAMERA_DEVICE, *FSWEBCAM_ARGS, str(path),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE)
+        try:
+            _, error = await asyncio.wait_for(process.communicate(), CAPTURE_TIMEOUT)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode != 0:
+            lines = error.decode("utf-8", "replace").strip().splitlines()
+            detail = lines[-1] if lines else ""
+            if "busy" in detail.lower():
+                raise OSError("摄像头被占用，请先停止视频服务")
+            raise OSError(detail or "fswebcam 拍摄失败")
+        data = path.read_bytes()
+    finally:
+        path.unlink(missing_ok=True)
+    frame = jpeg_frame(data)
+    if frame is None:
+        raise OSError("fswebcam 返回空帧，请重试")
+    return frame
+
+
+async def capture_photo(camera):
+    CAPTURES.mkdir(parents=True, exist_ok=True)
+    if camera.running() or await camera.port_busy():
+        # The sensor's auto-exposure needs ~2 s after the streamer opens it; the
+        # frames before that are blank or washed out. Wait out the warm-up.
+        if camera.running() and camera.started is not None:
+            wait = CAPTURE_WARMUP - (asyncio.get_running_loop().time() - camera.started)
+            if wait > 0:
+                await asyncio.sleep(wait)
+        frame = None
+        for _ in range(CAPTURE_RETRIES):
+            try:
+                frame = await snapshot_frame()
+            except (OSError, TimeoutError):
+                frame = None
+            if frame:
+                break
+            await asyncio.sleep(CAPTURE_RETRY_DELAY)
+        if frame is None:
+            raise OSError("抓帧失败，请检查 8080 视频服务")
+    else:
+        frame = await fswebcam_frame()
+    return save_capture(frame)
+
+
+async def capture_and_report(ws, camera):
+    try:
+        name = await capture_photo(camera)
+    except (OSError, TimeoutError) as error:
+        message = "capture error " + (str(error) or "拍照失败")
+    else:
+        message = "capture saved captures/" + name
+    try:
+        await ws.send(message)
+    except (ConnectionClosed, OSError):
+        pass
+
 
 
 def page_response(body):
@@ -80,6 +242,26 @@ async def serve_page(connection, request, *, combined_ports=()):
         if not combined:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
         return page_response(PAGE.replace(b"<body>", b'<body class="combined">', 1))
+    if request.path == "/captures/index.json":
+        if not combined:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+        return Response(200, "OK", Headers({"Content-Type": "application/json",
+                        "Cache-Control": "no-store"}),
+                        json.dumps({"files": capture_files()}).encode())
+    if request.path.startswith("/captures/"):
+        if not combined:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+        name = request.path[len("/captures/"):]
+        # Only a plain .jpg file name may be read; reject traversal and dotfiles.
+        if Path(name).name != name or not name.endswith(".jpg"):
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+        try:
+            data = (CAPTURES / name).read_bytes()
+        except OSError:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+        return Response(200, "OK", Headers({"Content-Type": "image/jpeg",
+                        "Content-Length": str(len(data)),
+                        "Cache-Control": "no-store"}), data)
     if request.path != "/":
         return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
     return page_response(HOME if combined else PAGE)
@@ -309,6 +491,8 @@ class Camera:
     def __init__(self):
         self.process = None
         self.task = None
+        self.capture_task = None
+        self.started = None
         self.log = collections.deque(maxlen=40)
 
     def running(self):
@@ -357,11 +541,13 @@ class Camera:
         except OSError as error:
             self.process = None
             return "error", f"启动失败：{error.strerror or error}"
+        self.started = asyncio.get_running_loop().time()
         self.task = asyncio.create_task(self._drain())
         await asyncio.sleep(CAMERA_GRACE)
         if self.process.returncode is not None:
             tail = "；".join(list(self.log)[-2:]) or "进程提前退出"
             self.process = None
+            self.started = None
             return "error", f"启动失败：{tail}"
         return "running", None
 
@@ -402,6 +588,7 @@ class Camera:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
+        self.started = None
         return "stopped"
 
 
@@ -643,6 +830,18 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
                 await ws.send("camera starting")
                 state, error = await camera.start()
                 await ws.send("camera " + ("error " + error if error else state))
+            continue
+        if isinstance(msg, str) and msg == "capture":
+            last = now
+            if camera is None:
+                await ws.send("capture error 该端口不支持拍照")
+                continue
+            # fswebcam needs ~2.6 s, so it runs in its own task: the control
+            # loop keeps answering heartbeats and cannot trip the 1.5 s timeout.
+            if camera.capture_task is not None and not camera.capture_task.done():
+                await ws.send("capture error 正在拍照")
+                continue
+            camera.capture_task = asyncio.create_task(capture_and_report(ws, camera))
             continue
         last = now
         if msg == release_message:

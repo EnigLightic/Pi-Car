@@ -59,6 +59,12 @@ button:focus-visible { outline: 3px solid #0f9062; outline-offset: 3px; }
 .camera-service .actions { margin-top: 10px; }
 .camera-service code { font: 600 13px/1 "IBM Plex Mono", monospace; background: #e6ead9; padding: 2px 5px; border-radius: 5px; }
 #cameraServiceState { font: 600 13px/1.6 "IBM Plex Mono", "Microsoft YaHei", monospace; }
+.captures { display: flex; gap: 8px; overflow-x: auto; margin-top: 10px; padding-bottom: 2px; }
+.captures:empty { display: none; }
+.captures a { flex: 0 0 auto; }
+.captures img { width: 88px; height: 66px; object-fit: cover; display: block; border-radius: 10px; border: 1px solid #c8cebf; background: #233a32; }
+#captureNote { margin-top: 8px; font-size: 13px; }
+#captureNote:empty { display: none; }
 .combined .gimbal-panel { margin: 0; }
 @media (max-width: 759px) {
   .combined main { padding-top: 14px; }
@@ -104,7 +110,10 @@ button:focus-visible { outline: 3px solid #0f9062; outline-offset: 3px; }
 <div class="actions">
 <button type="button" id="cameraOn" disabled>启动视频服务</button>
 <button type="button" id="cameraOff" disabled>停止视频服务</button>
+<button type="button" id="capture" disabled>拍照</button>
 </div>
+<p id="captureNote" role="status"></p>
+<div class="captures" id="captures" aria-label="已拍照片"></div>
 </section>
 <div class="controls">
 <section hidden id="cameraPanel" aria-label="车载摄像头"><div id="cameraImage"></div><p id="cameraStatus" role="status"></p></section>
@@ -166,8 +175,12 @@ const cameraOff = document.querySelector("#cameraOff");
 const cameraServiceState = document.querySelector("#cameraServiceState");
 const cameraServiceNote = document.querySelector("#cameraServiceNote");
 const cameraServiceHint = cameraServiceNote.textContent;
+const captureButton = document.querySelector("#capture");
+const captureNote = document.querySelector("#captureNote");
+const captures = document.querySelector("#captures");
 let cameraState = "unknown";
 let frameCheck = 0;
+let capturePending = false;
 
 function closeCamera(error = "") {
   clearInterval(frameCheck);
@@ -220,6 +233,39 @@ cameraOn.onclick = () => {
 cameraOff.onclick = () => {
   if (online && cameraState === "running") ws.send("camera off");
 };
+function addCapture(name, append = false) {
+  if (!/^[0-9A-Za-z._-]+\.jpg$/.test(name)) return;
+  if ([...captures.children].some(link => link.dataset.name === name)) return;
+  const link = document.createElement("a");
+  link.dataset.name = name;
+  link.href = "/captures/" + name;
+  link.download = name;
+  link.title = "查看 " + name;
+  const image = new Image();
+  image.src = link.href;
+  image.alt = "已拍照片 " + name;
+  image.loading = "lazy";
+  link.append(image);
+  if (append) captures.append(link); else captures.prepend(link);
+  while (captures.children.length > 12) captures.lastElementChild.remove();
+}
+async function loadCaptures() {
+  try {
+    const response = await fetch("/captures/index.json", { cache: "no-store" });
+    if (!response.ok) return;
+    const { files = [] } = await response.json();
+    if (!captures.children.length) {
+      for (const name of files.slice().reverse()) addCapture(name, true);
+    }
+  } catch {}
+}
+captureButton.onclick = () => {
+  if (!online || capturePending) return;
+  capturePending = true;
+  captureNote.textContent = "拍照中…";
+  paint();
+  ws.send("capture");
+};
 let alarmPlaying = false, alarmPending = false;
 let beepPending = false;
 let ws = null, online = false, timer = 0, pending = 0, lastAck = 0;
@@ -242,8 +288,10 @@ function paint() {
     button.disabled = !online;
     button.classList.toggle("active", online && held !== null && !needsRelease && button.dataset.cmd === command);
   }
-  cameraOn.disabled = !online || cameraState === "running" || cameraState === "starting";
-  cameraOff.disabled = !online || cameraState !== "running";
+  cameraOn.disabled = !online || capturePending || cameraState === "running" || cameraState === "starting";
+  cameraOff.disabled = !online || capturePending || cameraState !== "running";
+  captureButton.disabled = !online || capturePending;
+  captureButton.textContent = capturePending ? "拍照中…" : "拍照";
   cameraServiceState.textContent = !online ? "未连接" : ({
     running: "运行中 · 8080", starting: "启动中…",
     external: "外部服务占用", stopped: "未启动"
@@ -325,6 +373,7 @@ connect.onclick = () => {
       timer = setInterval(send, 100);
       if (combined) sendGimbal("status");
       if (combined) ws.send("camera status");
+      if (combined) loadCaptures();
     } else if (online && combined && /^(gimbal|taunt) /.test(event.data)) {
       const [source, ...fields] = event.data.split(" ");
       if (source === "taunt" && gimbalPending !== "taunt") return;
@@ -377,6 +426,16 @@ connect.onclick = () => {
         cameraServiceNote.textContent = cameraServiceHint;
       }
       paint();
+    } else if (event.data.startsWith("capture ") && online) {
+      capturePending = false;
+      if (event.data.startsWith("capture saved ")) {
+        const name = event.data.slice(14).split("/").pop();
+        addCapture(name);
+        captureNote.textContent = "已保存 " + name;
+      } else {
+        captureNote.textContent = event.data.slice(14).trim() || "拍照失败";
+      }
+      paint();
     } else if (event.data.startsWith("ack ") && online) {
       pending = Math.max(0, pending - 1);
       const now = performance.now();
@@ -393,6 +452,8 @@ connect.onclick = () => {
   ws.onclose = event => {
     online = false;
     alarmPlaying = alarmPending = beepPending = false;
+    capturePending = false;
+    captureNote.textContent = "";
     alarmError.textContent = "";
     gimbalPending = null;
     centerNeeded = false;
@@ -465,7 +526,7 @@ for (const button of buttons) {
 document.querySelector('[data-cmd="ONE"]').onclick = stop;
 window.addEventListener("keydown", e => {
   if (!online || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.code === "Space" && (e.target === alarmButton || e.target === beepButton || e.target === cameraToggle || e.target.closest("[data-gimbal]")) && held === null) return;
+  if (e.code === "Space" && (e.target === alarmButton || e.target === beepButton || e.target === cameraToggle || e.target === captureButton || e.target.closest("[data-gimbal]")) && held === null) return;
   if (e.code !== "Space" && !keys[e.key]) return;
   e.preventDefault();
   if (e.repeat) return;
