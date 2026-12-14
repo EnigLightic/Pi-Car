@@ -5,6 +5,7 @@ import asyncio
 import collections
 import json
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -56,7 +57,10 @@ CAMERA_GRACE = 0.9
 # Snapshot capture. The streamer serves single frames on /?action=snapshot, but
 # its very first frame after startup is a blank ~5 KB JPEG, so a frame is only
 # accepted when it is a complete JPEG above MIN_BYTES; the rest are retried.
-CAPTURES = Path(__file__).with_name("captures")
+# Captured photos live in <repo>/resources, next to the other sample images.
+# Only names this service produces are listed, so unrelated images stay hidden.
+CAPTURES = CODE.parent / "resources"
+CAPTURE_NAME = re.compile(r"\d{8}-\d{6}-\d{2}\.jpg")
 CAPTURE_MIN_BYTES = 12_000
 CAPTURE_RETRIES = 5
 CAPTURE_RETRY_DELAY = 0.3
@@ -80,7 +84,8 @@ def jpeg_frame(data):
 
 def capture_files(limit=CAPTURE_KEEP):
     try:
-        names = sorted((path.name for path in CAPTURES.glob("*.jpg")), reverse=True)
+        names = sorted((path.name for path in CAPTURES.glob("*.jpg")
+                        if CAPTURE_NAME.fullmatch(path.name)), reverse=True)
     except OSError:
         return []
     return names[:limit]
