@@ -46,6 +46,162 @@ MODES = {
     "csbbz": ("超声波避障", str(CODE / "avoid" / "csbbz")),
 }
 
+# Speed configuration: one global value drives the manual remote and scales a
+# mode that follows it; each mode also keeps its own editable scheme. 50 is the
+# neutral point (global 50 == every mode's compiled defaults).
+SPEED_MIN, SPEED_MAX = 20, 100
+SPEEDS_FILE = Path(__file__).with_name("speeds.json")
+RECORD_LIMIT = 20
+SPEED_DEFAULTS = {
+    "xj1": {"go": 35, "turn": 50, "back": 35},
+    "bz": {"go": 40, "fast": 55, "slow": 22, "turn": 42, "back": 35},
+    "csbbz": {"go": 60, "back": 50, "turn": 50},
+}
+MODE_LABELS = {"xj1": "循迹", "bz": "红外", "csbbz": "超声"}
+
+
+def speed_value(raw, fallback):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    return max(0, min(100, value))
+
+
+class Speeds:
+    """Global manual speed plus per-mode schemes, persisted to speeds.json."""
+
+    def __init__(self):
+        self.data = self._load()
+
+    # ---- loading and validation ----
+    def _load(self):
+        try:
+            raw = json.loads(SPEEDS_FILE.read_text("utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        return self._normalize(raw)
+
+    @staticmethod
+    def _clean_modes(raw_modes):
+        modes = {}
+        source = raw_modes if isinstance(raw_modes, dict) else {}
+        for name, defaults in SPEED_DEFAULTS.items():
+            entry = source.get(name) if isinstance(source.get(name), dict) else {}
+            params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
+            modes[name] = {
+                "follow": bool(entry.get("follow", False)),
+                "params": {key: speed_value(params.get(key), value)
+                           for key, value in defaults.items()},
+            }
+        return modes
+
+    def _normalize(self, raw):
+        if not isinstance(raw, dict):
+            raw = {}
+        data = {"global": max(SPEED_MIN, min(SPEED_MAX, speed_value(raw.get("global"), 50))),
+                "modes": self._clean_modes(raw.get("modes")),
+                "records": []}
+        records = raw.get("records")
+        if isinstance(records, list):
+            for record in records[:RECORD_LIMIT]:
+                clean = self._clean_record(record)
+                if clean:
+                    data["records"].append(clean)
+        return data
+
+    def _clean_record(self, raw):
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"]:
+            return None
+        return {
+            "id": raw["id"][:32],
+            "at": str(raw.get("at", ""))[:19],
+            "global": max(SPEED_MIN, min(SPEED_MAX, speed_value(raw.get("global"), 50))),
+            "modes": self._clean_modes(raw.get("modes")),
+        }
+
+    def save(self):
+        try:
+            temporary = SPEEDS_FILE.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), "utf-8")
+            os.replace(temporary, SPEEDS_FILE)
+        except OSError as error:
+            print(f"speed: save failed: {error}", flush=True)
+            raise OSError("配置保存失败，请检查权限")
+
+    # ---- queries ----
+    def effective(self, name):
+        mode = self.data["modes"][name]
+        if not mode["follow"]:
+            return dict(mode["params"])
+        ratio = self.data["global"] / 50
+        return {key: max(0, min(100, int(value * ratio + 0.5)))
+                for key, value in SPEED_DEFAULTS[name].items()}
+
+    def summary(self, record):
+        parts = [f"全局 {record['global']}"]
+        for name, label in MODE_LABELS.items():
+            mode = record["modes"][name]
+            if mode["follow"]:
+                parts.append(f"{label} 全局")
+            else:
+                parts.append(f"{label} " + "/".join(str(v) for v in mode["params"].values()))
+        return " · ".join(parts)
+
+    def state(self):
+        modes = {}
+        for name in SPEED_DEFAULTS:
+            modes[name] = dict(self.data["modes"][name], effective=self.effective(name))
+        records = [dict(record, summary=self.summary(record))
+                   for record in self.data["records"]]
+        return {"global": self.data["global"], "modes": modes, "records": records}
+
+    # ---- mutations ----
+    def update(self, raw):
+        if not isinstance(raw, dict):
+            raise OSError("配置格式不对")
+        if "global" in raw:
+            value = raw["global"]
+            if not isinstance(value, int):
+                raise OSError("全局速度必须是整数")
+            self.data["global"] = max(SPEED_MIN, min(SPEED_MAX, value))
+        modes = raw.get("modes")
+        if isinstance(modes, dict):
+            for name, entry in modes.items():
+                if name not in SPEED_DEFAULTS or not isinstance(entry, dict):
+                    continue
+                current = self.data["modes"][name]
+                if "follow" in entry:
+                    current["follow"] = bool(entry["follow"])
+                params = entry.get("params")
+                if isinstance(params, dict):
+                    for key, value in params.items():
+                        if key in SPEED_DEFAULTS[name] and isinstance(value, int):
+                            current["params"][key] = max(0, min(100, value))
+        self.save()
+
+    def record(self):
+        now = datetime.now()
+        entry = {
+            "id": now.strftime("%Y%m%d-%H%M%S"),
+            "at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "global": self.data["global"],
+            "modes": json.loads(json.dumps(self.data["modes"])),
+        }
+        self.data["records"].insert(0, entry)
+        del self.data["records"][RECORD_LIMIT:]
+        self.save()
+        return entry
+
+    def restore(self, record_id):
+        for record in self.data["records"]:
+            if record["id"] == record_id:
+                self.data["global"] = record["global"]
+                self.data["modes"] = json.loads(json.dumps(record["modes"]))
+                self.save()
+                return
+        raise OSError("找不到这条记录")
+
 # The MJPEG streamer is started as a child so the page can switch it on and
 # off; start.sh still supports --with-camera for a boot-time stream.
 STREAMER_DIR = "/home/pi/mjpg-streamer/mjpg-streamer-experimental"
@@ -268,7 +424,7 @@ class Publisher:
             if code != 0:
                 raise OSError(last_line(output) or "git add 失败")
             code, output = await self._git(
-                "commit", "-m", f"picture(s) upload:{stamp}", "--", "resources")
+                "commit", "-m", f"picture(s) uplode:{stamp}", "--", "resources")
             if code != 0:
                 raise OSError(last_line(output) or "git commit 失败")
         code, output = await self._git("push")
@@ -679,9 +835,10 @@ class ModeRunner:
     (ONY). Their own SIGINT handler parks the wheels before they exit.
     """
 
-    def __init__(self, ws, writer):
+    def __init__(self, ws, writer, speeds):
         self.ws = ws
         self.writer = writer
+        self.speeds = speeds
         self.process = None
         self.task = None
         self.name = None
@@ -736,7 +893,7 @@ class ModeRunner:
         try:
             self.process = await asyncio.create_subprocess_exec(
                 *command, cwd=str(CODE),
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True)
@@ -750,7 +907,23 @@ class ModeRunner:
             await self.send(f"mode error 启动失败: {error.strerror or error}")
             return
         self.started = asyncio.get_running_loop().time()
+        await self.update_speed()
         self.task = asyncio.create_task(self.supervise())
+
+    async def update_speed(self):
+        """Push the effective speed scheme into the running mode's stdin."""
+        process = self.process
+        if process is None or process.returncode is not None or self.name is None:
+            return
+        if process.stdin is None:
+            return
+        params = self.speeds.effective(self.name)
+        line = " ".join(f"{key}={value}" for key, value in params.items()) + "\n"
+        try:
+            process.stdin.write(line.encode("ascii"))
+            await asyncio.wait_for(process.stdin.drain(), 1)
+        except (OSError, RuntimeError, TimeoutError):
+            pass
 
     async def supervise(self):
         loop = asyncio.get_running_loop()
@@ -828,8 +1001,22 @@ class ModeRunner:
 
 
 async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None,
-                  ir=None, publisher=None):
+                  ir=None, publisher=None, speeds=None):
     loop = asyncio.get_running_loop()
+
+    async def apply_speed():
+        if speeds is None or writer is None:
+            return
+        try:
+            writer.write(f"ONV{speeds.data['global']:03d}".encode("ascii"))
+            await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+        except (OSError, TimeoutError):
+            pass
+        if mode is not None:
+            try:
+                await mode.update_speed()
+            except (OSError, TimeoutError):
+                pass
     last = loop.time()
     previous = "ONE"
     generation = 0
@@ -938,6 +1125,28 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
             publisher.second = stamp
             publisher.task = asyncio.create_task(publish_and_report(ws, publisher, stamp))
             continue
+        if isinstance(msg, str) and msg.startswith("speed "):
+            last = now
+            if speeds is None:
+                await ws.send("speed error 该端口不支持速度配置")
+                continue
+            try:
+                if msg.startswith("speed set "):
+                    speeds.update(json.loads(msg[10:]))
+                    await apply_speed()
+                elif msg == "speed record":
+                    speeds.record()
+                elif msg.startswith("speed restore "):
+                    speeds.restore(msg[14:].strip())
+                    await apply_speed()
+                elif msg != "speed get":
+                    raise ValueError
+            except (ValueError, OSError) as error:
+                await ws.send("speed error " + (str(error) or "参数不对"))
+                continue
+            await ws.send("speed " + json.dumps(speeds.state(), ensure_ascii=False,
+                                                separators=(",", ":")))
+            continue
         last = now
         if msg == release_message:
             release_message = None
@@ -962,6 +1171,7 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
     owner = asyncio.Lock()
     camera = Camera()
     publisher = Publisher()
+    speeds = Speeds()
     ir = IrRemote(ir_program) if ir_program else None
 
     async def handle(ws):
@@ -981,6 +1191,7 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
                 reader, writer = await asyncio.wait_for(
                     asyncio.open_connection("127.0.0.1", motor_port), 1)
                 writer.write(b"ONE")
+                writer.write(f"ONV{speeds.data['global']:03d}".encode("ascii"))
                 await writer.drain()
                 # The C server closes a second connection immediately.
                 peer = asyncio.create_task(reader.read(1))
@@ -990,8 +1201,8 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
                 await ws.send("ready")
                 alarm_task = asyncio.create_task(alarm.run(ws))
                 if integrated:
-                    mode = ModeRunner(ws, writer)
-                pump = asyncio.create_task(forward(ws, writer, alarm, gimbal_session, mode, camera, ir, publisher))
+                    mode = ModeRunner(ws, writer, speeds)
+                pump = asyncio.create_task(forward(ws, writer, alarm, gimbal_session, mode, camera, ir, publisher, speeds))
                 tasks.append(pump)
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 if peer in done:
@@ -1041,7 +1252,7 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
             await stack.enter_async_context(serve(
                 handle, "0.0.0.0", listen_port,
                 process_request=partial(serve_page, combined_ports=combined_ports),
-                compression=None, max_size=32, max_queue=4, close_timeout=1))
+                compression=None, max_size=2048, max_queue=4, close_timeout=1))
         await asyncio.Future()
 
 

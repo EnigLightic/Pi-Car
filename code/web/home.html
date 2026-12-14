@@ -134,6 +134,31 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+
+  .speed-global { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .speed-global label { font-size: 14px; color: var(--muted); }
+  .speed-global input[type="range"] { flex: 1 1 160px; accent-color: var(--on); }
+  .speed-global output { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2em; text-align: right; }
+  .hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .speed-mode { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+  .speed-mode h3 { margin: 0 0 8px; font-size: 15px; }
+  .speed-mode .tag { margin-left: 8px; }
+  .speed-mode .eff { float: right; font-size: 12px; color: var(--muted); font-weight: 400; }
+  .speed-mode .fields { display: flex; gap: 8px; flex-wrap: wrap; }
+  .speed-mode label { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .speed-mode input[type="number"] {
+    width: 60px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--line);
+    background: #0b0e13; color: var(--text); font: inherit; font-size: 14px;
+  }
+  .speed-mode input[type="number"]:disabled { opacity: .45; }
+  .speed-mode .row { margin-top: 8px; }
+  .speed-mode .row button { font-size: 13px; padding: 8px; }
+  .speed-mode .row button.on { background: #1f5237; border-color: #2b6b48; }
+  #speedStatus { margin: 10px 0 0; font-size: 12px; color: var(--muted); min-height: 16px; }
+  #records { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+  #records:empty { display: none; }
+  #records li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; color: var(--muted); }
+  #records button { flex: 0 0 auto; font-size: 12px; padding: 6px 12px; }
 </style>
 </head>
 <body>
@@ -182,6 +207,65 @@
 
 <button class="stop" id="stopAll">停 车</button>
 
+<h2 class="sec">速度配置</h2>
+<section class="card speed" aria-label="速度配置">
+  <div class="speed-global">
+    <label for="globalSpeed">全局速度</label>
+    <input id="globalSpeed" type="range" min="20" max="100" step="1" value="50">
+    <output id="globalValue">50</output>
+  </div>
+  <p class="hint" id="globalHint">手动前进/后退/转向 50 · 斜行/掉头 30</p>
+
+  <div class="speed-mode" data-mode="xj1">
+    <h3>循迹 <span class="tag" id="speed-tag-xj1">默认</span><span class="eff" id="eff-xj1"></span></h3>
+    <div class="fields">
+      <label>GO <input data-k="go" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>TURN <input data-k="turn" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>BACK <input data-k="back" type="number" min="0" max="100" inputmode="numeric"></label>
+    </div>
+    <div class="row">
+      <button class="ghost" data-follow="xj1" data-value="default">默认</button>
+      <button class="ghost" data-follow="xj1" data-value="global">全局</button>
+    </div>
+  </div>
+
+  <div class="speed-mode" data-mode="bz">
+    <h3>红外避障 <span class="tag" id="speed-tag-bz">默认</span><span class="eff" id="eff-bz"></span></h3>
+    <div class="fields">
+      <label>GO <input data-k="go" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>FAST <input data-k="fast" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>SLOW <input data-k="slow" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>TURN <input data-k="turn" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>BACK <input data-k="back" type="number" min="0" max="100" inputmode="numeric"></label>
+    </div>
+    <div class="row">
+      <button class="ghost" data-follow="bz" data-value="default">默认</button>
+      <button class="ghost" data-follow="bz" data-value="global">全局</button>
+    </div>
+  </div>
+
+  <div class="speed-mode" data-mode="csbbz">
+    <h3>超声波避障 <span class="tag" id="speed-tag-csbbz">默认</span><span class="eff" id="eff-csbbz"></span></h3>
+    <div class="fields">
+      <label>GO <input data-k="go" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>BACK <input data-k="back" type="number" min="0" max="100" inputmode="numeric"></label>
+      <label>TURN <input data-k="turn" type="number" min="0" max="100" inputmode="numeric"></label>
+    </div>
+    <div class="row">
+      <button class="ghost" data-follow="csbbz" data-value="default">默认</button>
+      <button class="ghost" data-follow="csbbz" data-value="global">全局</button>
+    </div>
+  </div>
+
+  <p id="speedStatus" role="status"></p>
+</section>
+
+<h2 class="sec">最优记录</h2>
+<section class="card">
+  <div class="row"><button id="recordBtn" class="ghost">记录当前速度</button></div>
+  <ul id="records"></ul>
+</section>
+
 <pre id="log"></pre>
 
 <script>
@@ -200,6 +284,25 @@ let heartbeat = null;
 const linkEl = document.getElementById("link");
 const logEl = document.getElementById("log");
 const stopBtn = document.getElementById("stopAll");
+const SPEED_ORDER = {
+  xj1: ["go", "turn", "back"],
+  bz: ["go", "fast", "slow", "turn", "back"],
+  csbbz: ["go", "back", "turn"],
+};
+const SPEED_NAME = { go: "GO", fast: "FAST", slow: "SLOW", turn: "TURN", back: "BACK" };
+const SPEED_BASE = {
+  xj1: { go: 35, turn: 50, back: 35 },
+  bz: { go: 40, fast: 55, slow: 22, turn: 42, back: 35 },
+  csbbz: { go: 60, back: 50, turn: 50 },
+};
+const globalSpeed = document.getElementById("globalSpeed");
+const globalValue = document.getElementById("globalValue");
+const globalHint = document.getElementById("globalHint");
+const speedStatus = document.getElementById("speedStatus");
+const recordsEl = document.getElementById("records");
+let speedState = null;
+let speedTimer = 0;
+let speedLoadInputs = false;
 
 function setLink(text, kind) {
   linkEl.textContent = text;
@@ -228,6 +331,99 @@ function setTag(id, state) {
     tag.textContent = "空闲";
     tag.className = "tag";
   }
+}
+
+function speedInputs(id) {
+  return document.querySelectorAll('.speed-mode[data-mode="' + id + '"] input[data-k]');
+}
+
+function renderRecords() {
+  recordsEl.replaceChildren();
+  for (const record of speedState.records) {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = record.at + " · " + record.summary;
+    const button = document.createElement("button");
+    button.className = "ghost";
+    button.textContent = "恢复";
+    button.onclick = () => {
+      speedLoadInputs = true;
+      send("speed restore " + record.id);
+    };
+    item.append(text, button);
+    recordsEl.append(item);
+  }
+}
+
+function collectParams(id) {
+  const params = {};
+  for (const input of speedInputs(id)) {
+    params[input.dataset.k] = Math.max(0, Math.min(100, parseInt(input.value, 10) || 0));
+  }
+  return params;
+}
+
+function effectiveOf(id, globalValue, follow) {
+  if (!follow) return collectParams(id);
+  const ratio = globalValue / 50;
+  const result = {};
+  for (const [key, value] of Object.entries(SPEED_BASE[id])) {
+    result[key] = Math.max(0, Math.min(100, Math.round(value * ratio)));
+  }
+  return result;
+}
+
+function paintMode(id) {
+  if (!speedState) return;
+  const mode = speedState.modes[id];
+  const row = document.querySelector('.speed-mode[data-mode="' + id + '"]');
+  const tag = document.getElementById("speed-tag-" + id);
+  tag.textContent = mode.follow ? "全局" : "默认";
+  tag.className = "tag" + (mode.follow ? " run" : "");
+  for (const input of speedInputs(id)) input.disabled = mode.follow;
+  for (const button of row.querySelectorAll("[data-follow]")) {
+    button.classList.toggle("on", (button.dataset.value === "global") === mode.follow);
+  }
+  const effective = effectiveOf(id, Number(globalSpeed.value), mode.follow);
+  row.querySelector(".eff").textContent = "生效 " +
+    SPEED_ORDER[id].map(key => SPEED_NAME[key] + effective[key]).join(" ");
+}
+
+function renderSpeed() {
+  if (!speedState) return;
+  globalSpeed.value = speedState.global;
+  globalValue.textContent = speedState.global;
+  globalHint.textContent = "手动前进/后退/转向 " + speedState.global +
+    " · 斜行/掉头 " + Math.round(speedState.global * 0.6);
+  for (const id of MODES) {
+    if (speedLoadInputs) {
+      const mode = speedState.modes[id];
+      for (const input of speedInputs(id)) input.value = mode.params[input.dataset.k];
+    }
+    paintMode(id);
+  }
+  speedLoadInputs = false;
+  renderRecords();
+}
+
+function collectSpeed() {
+  const modes = {};
+  for (const id of MODES) {
+    const params = {};
+    for (const input of speedInputs(id)) {
+      params[input.dataset.k] = Math.max(0, Math.min(100, parseInt(input.value, 10) || 0));
+    }
+    modes[id] = { follow: !!speedState.modes[id].follow, params };
+  }
+  return { global: parseInt(globalSpeed.value, 10), modes };
+}
+
+function pushSpeed(delay = 250) {
+  clearTimeout(speedTimer);
+  if (!ready || !speedState) return;
+  speedTimer = setTimeout(() => {
+    if (ready && speedState) send("speed set " + JSON.stringify(collectSpeed()));
+  }, delay);
 }
 
 function refreshButtons() {
@@ -271,6 +467,8 @@ function connect() {
       setLink("已连接", "ok");
       applyState();
       logLine("后台就绪");
+      speedLoadInputs = true;
+      send("speed get");
       return;
     }
     if (text.startsWith("mode state ")) {
@@ -306,6 +504,20 @@ function connect() {
       }
       return;
     }
+    if (text.startsWith("speed ")) {
+      if (text.startsWith("speed error ")) {
+        speedStatus.textContent = text.slice(12) || "速度配置失败";
+      } else {
+        try {
+          speedState = JSON.parse(text.slice(6));
+          speedStatus.textContent = "";
+          renderSpeed();
+        } catch (error) {
+          speedStatus.textContent = "速度配置格式错误";
+        }
+      }
+      return;
+    }
     if (text.startsWith("pause ") || text.startsWith("release ")) {
       return;
     }
@@ -318,7 +530,9 @@ function connect() {
     ready = false;
     active = null;
     clearInterval(heartbeat);
+    clearTimeout(speedTimer);
     applyState();
+    speedStatus.textContent = "未连接：速度配置暂不可用";
     if (event.code === 4001) {
       setLink("其他设备正在控制", "bad");
       logLine("另一个浏览器正占用控制权，稍后自动重连");
@@ -359,6 +573,38 @@ stopBtn.addEventListener("click", () => {
   send("mode stop");
   send("ONE");
   logLine("停车");
+});
+
+globalSpeed.addEventListener("input", () => {
+  globalValue.textContent = globalSpeed.value;
+  globalHint.textContent = "手动前进/后退/转向 " + globalSpeed.value +
+    " · 斜行/掉头 " + Math.round(Number(globalSpeed.value) * 0.6);
+  for (const id of MODES) paintMode(id);
+  pushSpeed();
+});
+for (const input of document.querySelectorAll(".speed-mode input[data-k]")) {
+  const id = input.closest(".speed-mode").dataset.mode;
+  input.addEventListener("input", () => {
+    paintMode(id);
+    pushSpeed();
+  });
+  input.addEventListener("change", () => {
+    input.value = Math.max(0, Math.min(100, parseInt(input.value, 10) || 0));
+    paintMode(id);
+    pushSpeed(0);
+  });
+}
+for (const button of document.querySelectorAll("[data-follow]")) {
+  button.addEventListener("click", () => {
+    if (!speedState) return;
+    const id = button.dataset.follow;
+    speedState.modes[id].follow = button.dataset.value === "global";
+    paintMode(id);
+    pushSpeed(0);
+  });
+}
+document.getElementById("recordBtn").addEventListener("click", () => {
+  if (ready) send("speed record");
 });
 
 window.addEventListener("beforeunload", () => {

@@ -32,7 +32,7 @@ enum {
 enum motion {
     STOPPED, FORWARD, BACK, LEFT, RIGHT, FORWARD_LEFT, FORWARD_RIGHT,
     BACK_LEFT, BACK_RIGHT, TURN_ROUND, PIVOT_LEFT, PIVOT_RIGHT, HOLD, RESUME,
-    INVALID
+    SET_SPEED, INVALID
 };
 
 /* Signed PWM: A is the left side and B is the right side. */
@@ -47,6 +47,19 @@ static const struct { const char *name; int a, b; } drive[] = {
     [HOLD] = {"hold", 0, 0}, [RESUME] = {"resume", 0, 0}
 };
 
+/* Runtime top speed, set by ONV### (three decimal digits, 020..100).
+ * The 30/50 entries (diagonals and turn-round) follow it proportionally so the
+ * handling at the default 50 stays identical to the compiled table. */
+static int top_speed = SPEED;
+
+static int scale_pwm(int base)
+{
+    int magnitude = (abs(base) * top_speed + SPEED / 2) / SPEED;
+    if (magnitude > PWM_RANGE)
+        magnitude = PWM_RANGE;
+    return base < 0 ? -magnitude : magnitude;
+}
+
 struct controller {
     int fd;
     unsigned int frame_bytes;
@@ -57,6 +70,10 @@ struct controller {
     bool legacy_binary;
     /* An external program (course mode) owns the wheel pins while held. */
     bool held;
+    /* ONV### frame in progress: collects the three decimal digits. */
+    bool speed_frame;
+    int speed_digits;
+    int speed_value;
 };
 
 static volatile sig_atomic_t exit_requested;
@@ -150,7 +167,7 @@ static void set_motors(bool dry_run, enum motion motion)
     if (motion == STOPPED)
         return;
 
-    int a = drive[motion].a, b = drive[motion].b;
+    int a = scale_pwm(drive[motion].a), b = scale_pwm(drive[motion].b);
     if (a != 0)
         digitalWrite(a > 0 ? AIN1 : AIN2, HIGH);
     if (b != 0)
@@ -173,6 +190,9 @@ static void stop_motors(struct controller *control, const char *reason)
 static void disconnect_client(struct controller *control, const char *reason)
 {
     control->held = false;
+    control->speed_frame = false;
+    control->speed_digits = 0;
+    control->speed_value = 0;
     stop_motors(control, reason);
     close(control->fd);
     control->fd = -1;
@@ -223,9 +243,28 @@ static enum motion read_command_byte(struct controller *control, unsigned char b
         return control->binary_motion;
     }
 
+    /* ONV### carries the new speed in three decimal digits. */
+    if (control->speed_frame) {
+        if (byte < '0' || byte > '9')
+            return INVALID;
+        control->speed_value = control->speed_value * 10 + (byte - '0');
+        if (++control->speed_digits == 3) {
+            control->speed_frame = false;
+            *complete = true;
+            return SET_SPEED;
+        }
+        return STOPPED;
+    }
+
     static const unsigned char prefix[] = {'O', 'N'};
     if (offset < sizeof prefix)
         return byte == prefix[offset] ? STOPPED : INVALID;
+    if (offset == 2 && byte == 'V') {
+        control->speed_frame = true;
+        control->speed_digits = 0;
+        control->speed_value = 0;
+        return STOPPED;
+    }
     *complete = true;
     return ascii_command(byte);
 }
@@ -286,6 +325,21 @@ static bool process_bytes(struct controller *control, const unsigned char *data,
         }
         if (motion == RESUME) {
             release_motors(control);
+            continue;
+        }
+        if (motion == SET_SPEED) {
+            int value = control->speed_value;
+            if (value < 20)
+                value = 20;
+            if (value > 100)
+                value = 100;
+            top_speed = value;
+            /* Re-apply the current motion so a speed change is felt at once. */
+            if (!control->held && control->motion != STOPPED)
+                set_motors(control->dry_run, control->motion);
+            char message[32];
+            snprintf(message, sizeof message, "speed %d", value);
+            trace(message);
             continue;
         }
         if (control->held) {

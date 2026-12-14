@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <poll.h>
+#include <unistd.h>
 
 #include <wiringPi.h>
 #include <softPwm.h>
@@ -73,6 +75,42 @@ static int clamp_speed(int v)
     return v;
 }
 
+/* ---- 运行时速度（网页可改，默认值来自上面的宏） ---- */
+static int speed_go   = SPEED_GO;
+static int speed_turn = SPEED_TURN;
+static int speed_back = SPEED_BACK;
+
+static void apply_speed_line(char *line)
+{
+    int changed = 0;
+    for (char *token = strtok(line, " \t"); token; token = strtok(NULL, " \t")) {
+        char key[16];
+        int value;
+        if (sscanf(token, "%15[^=]=%d", key, &value) != 2)
+            continue;
+        value = clamp_speed(value);
+        if (strcmp(key, "go") == 0)        { speed_go = value;   changed = 1; }
+        else if (strcmp(key, "turn") == 0) { speed_turn = value; changed = 1; }
+        else if (strcmp(key, "back") == 0) { speed_back = value; changed = 1; }
+    }
+    if (changed) {
+        printf("speed go=%d turn=%d back=%d\n", speed_go, speed_turn, speed_back);
+        fflush(stdout);
+    }
+}
+
+/* 非阻塞读一行速度配置；stdin 是 ModeRunner 的管道 */
+static void poll_speed(void)
+{
+    struct pollfd filed = { .fd = STDIN_FILENO, .events = POLLIN };
+    if (poll(&filed, 1, 0) <= 0)
+        return;
+    char line[128];
+    if (!fgets(line, sizeof line, stdin))
+        return;
+    apply_speed_line(line);
+}
+
 /* ============================================================
  * 底层：方向脚 + 软启动
  * ============================================================ */
@@ -121,8 +159,8 @@ static void drive(int ldir, int rdir, int lspd, int rspd)
     softPwmWrite(PIN_PWMB, cur_rspd);
 }
 
-static void act_go(void)    { drive(+1, +1, SPEED_GO, SPEED_GO); }
-static void act_back(void)  { drive(-1, -1, SPEED_BACK, SPEED_BACK); }
+static void act_go(void)    { drive(+1, +1, speed_go, speed_go); }
+static void act_back(void)  { drive(-1, -1, speed_back, speed_back); }
 
 /* dir = -1 逻辑左转，+1 逻辑右转。
  * 左转 = 左轮反转 + 右轮正转；dir 直接就是左轮的方向。 */
@@ -136,7 +174,7 @@ static void act_turn(int dir)
     rd = -rd;
 #endif
 
-    drive(ld, rd, SPEED_TURN, SPEED_TURN);
+    drive(ld, rd, speed_turn, speed_turn);
 }
 
 static void act_left(void)  { act_turn(-1); }
@@ -217,6 +255,21 @@ int main(int argc, char *argv[])
     signal(SIGINT,  on_signal);
     signal(SIGTERM, on_signal);
 
+    /* 只测速度解析：不开 GPIO、不驱动轮子，方便网页联调。 */
+    if (argc > 1 && strcmp(argv[1], "--speed-probe") == 0) {
+        for (int i = 0; i < 500; i++) {
+            struct pollfd filed = { .fd = STDIN_FILENO, .events = POLLIN };
+            if (poll(&filed, 1, 10) > 0) {
+                char line[128];
+                if (!fgets(line, sizeof line, stdin))
+                    break;
+                apply_speed_line(line);
+            }
+        }
+        printf("probe end go=%d turn=%d back=%d\n", speed_go, speed_turn, speed_back);
+        return 0;
+    }
+
     wiringPiSetup();
 
     pinMode(PIN_PWMA, OUTPUT); pinMode(PIN_AIN1, OUTPUT); pinMode(PIN_AIN2, OUTPUT);
@@ -237,10 +290,11 @@ int main(int argc, char *argv[])
     }
 
     printf("循迹启动：GO %d / TURN %d / BACK %d，循环 %d ms，TURN_FLIP=%d\n",
-           SPEED_GO, SPEED_TURN, SPEED_BACK, LOOP_MS, TURN_FLIP);
+           speed_go, speed_turn, speed_back, LOOP_MS, TURN_FLIP);
     printf("Ctrl+C 停车退出\n");
 
     while (running) {
+        poll_speed();
         l = digitalRead(SENSOR_L);
         c = digitalRead(SENSOR_C);
         r = digitalRead(SENSOR_R);

@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <poll.h>
+#include <unistd.h>
 
 #include <wiringPi.h>
 #include <softPwm.h>
@@ -57,6 +59,53 @@ int BIN1 = 6;
 #define ARC_MS		200		/* 单侧让位，至少让这么久 */
 #define BACK_MS		500		/* 双障后退时长；想要 bz.c 那种退 1 秒就改 1000 */
 #define PIVOT_MS	450		/* 双障后退之后转向的时长 */
+
+/* ---- 运行时速度（网页可改，默认值来自上面的宏） ---- */
+static int speed_go   = SPEED_GO;
+static int speed_fast = SPEED_FAST;
+static int speed_slow = SPEED_SLOW;
+static int speed_turn = SPEED_TURN;
+static int speed_back = SPEED_BACK;
+
+static int clamp_speed(int v)
+{
+	if (v < 0)   return 0;
+	if (v > 100) return 100;
+	return v;
+}
+
+static void apply_speed_line(char *line)
+{
+	int changed = 0;
+	for (char *token = strtok(line, " \t"); token; token = strtok(NULL, " \t")) {
+		char key[16];
+		int value;
+		if (sscanf(token, "%15[^=]=%d", key, &value) != 2)
+			continue;
+		value = clamp_speed(value);
+		if (strcmp(key, "go") == 0)        { speed_go = value;   changed = 1; }
+		else if (strcmp(key, "fast") == 0) { speed_fast = value; changed = 1; }
+		else if (strcmp(key, "slow") == 0) { speed_slow = value; changed = 1; }
+		else if (strcmp(key, "turn") == 0) { speed_turn = value; changed = 1; }
+		else if (strcmp(key, "back") == 0) { speed_back = value; changed = 1; }
+	}
+	if (changed) {
+		printf("speed go=%d fast=%d slow=%d turn=%d back=%d\n",
+		       speed_go, speed_fast, speed_slow, speed_turn, speed_back);
+		fflush(stdout);
+	}
+}
+
+static void poll_speed(void)
+{
+	struct pollfd filed = { .fd = STDIN_FILENO, .events = POLLIN };
+	if (poll(&filed, 1, 0) <= 0)
+		return;
+	char line[128];
+	if (!fgets(line, sizeof line, stdin))
+		return;
+	apply_speed_line(line);
+}
 
 static volatile int running = 1;
 
@@ -140,18 +189,18 @@ void t_arc(unsigned int l_speed, unsigned int r_speed, unsigned int t_time)
 static void escape_left_block(void)
 {
 	if (ARC_INVERT)
-		t_arc(SPEED_SLOW, SPEED_FAST, ARC_MS);	/* 右轮快 -> 往右划 */
+		t_arc(speed_slow, speed_fast, ARC_MS);	/* 右轮快 -> 往右划 */
 	else
-		t_arc(SPEED_FAST, SPEED_SLOW, ARC_MS);
+		t_arc(speed_fast, speed_slow, ARC_MS);
 }
 
 /* RIGHT 引脚报有障碍时怎么让 */
 static void escape_right_block(void)
 {
 	if (ARC_INVERT)
-		t_arc(SPEED_FAST, SPEED_SLOW, ARC_MS);	/* 左轮快 -> 往左划 */
+		t_arc(speed_fast, speed_slow, ARC_MS);	/* 左轮快 -> 往左划 */
 	else
-		t_arc(SPEED_SLOW, SPEED_FAST, ARC_MS);
+		t_arc(speed_slow, speed_fast, ARC_MS);
 }
 
 /* 两侧同时有障碍：退一段 + 转一下。stuck 越大动作越大，用于脱困 */
@@ -169,11 +218,11 @@ static void escape_both(int *dir, int stuck)
 	       back_ms, *dir > 0 ? "左" : "右", turn_ms);
 
 	t_stop(SETTLE_MS);
-	t_down(SPEED_BACK, back_ms);		/* 后退 */
+	t_down(speed_back, back_ms);		/* 后退 */
 
 	t_stop(SETTLE_MS);
-	if (*dir > 0) t_left(SPEED_TURN, turn_ms);
-	else          t_right(SPEED_TURN, turn_ms);
+	if (*dir > 0) t_left(speed_turn, turn_ms);
+	else          t_right(speed_turn, turn_ms);
 
 	t_stop(SETTLE_MS);
 	*dir = -*dir;				/* 下次换一边 */
@@ -203,6 +252,22 @@ int main(int argc, char *argv[])
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 
+	/* 只测速度解析：不开 GPIO、不驱动轮子，方便网页联调。 */
+	if (argc > 1 && strcmp(argv[1], "--speed-probe") == 0) {
+		for (int i = 0; i < 500; i++) {
+			struct pollfd filed = { .fd = STDIN_FILENO, .events = POLLIN };
+			if (poll(&filed, 1, 10) > 0) {
+				char line[128];
+				if (!fgets(line, sizeof line, stdin))
+					break;
+				apply_speed_line(line);
+			}
+		}
+		printf("probe end go=%d fast=%d slow=%d turn=%d back=%d\n",
+		       speed_go, speed_fast, speed_slow, speed_turn, speed_back);
+		return 0;
+	}
+
 	/*RPI*/
 	wiringPiSetup();
 	/*WiringPi GPIO*/
@@ -229,10 +294,13 @@ int main(int argc, char *argv[])
 
 	printf("双侧红外避障启动（单侧让位 / 双侧后退转向）\n");
 	printf("ARC_INVERT = %d\n", ARC_INVERT);
+	printf("速度 GO %d / FAST %d / SLOW %d / TURN %d / BACK %d\n",
+	       speed_go, speed_fast, speed_slow, speed_turn, speed_back);
 	printf("Ctrl+C 停车退出\n");
 
 	while (running)
 	{
+		poll_speed();
 		/* 有信号为 LOW（有障碍），没信号为 HIGH（无障碍） */
 		SL = digitalRead(LEFT);
 		SR = digitalRead(RIGHT);
@@ -242,7 +310,7 @@ int main(int argc, char *argv[])
 			/* 两侧都没有障碍物，直线行驶 */
 			stuck = 0;
 			if (last_state != 0) { printf("GO\n"); fflush(stdout); last_state = 0; }
-			t_up(SPEED_GO, 0);
+			t_up(speed_go, 0);
 		}
 		else if (SL == LOW && SR == HIGH)
 		{

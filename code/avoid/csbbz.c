@@ -2,6 +2,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <unistd.h>
 #include <wiringPi.h>
 #include <wiringPiI2C.h>
@@ -30,6 +31,48 @@ int AIN1 = 3;   // 电机A方向控制1
 int PWM_B = 4;  // 电机B PWM引脚
 int BIN2 = 5;   // 电机B方向控制2
 int BIN1 = 6;   // 电机B方向控制1
+
+/* ---- 运行时速度（网页可改，默认值沿用原来的 60/50/50） ---- */
+static int speed_go   = 60;
+static int speed_back = 50;
+static int speed_turn = 50;
+
+static int clamp_speed(int v)
+{
+    if (v < 0)   return 0;
+    if (v > 100) return 100;
+    return v;
+}
+
+static void apply_speed_line(char *line)
+{
+    int changed = 0;
+    for (char *token = strtok(line, " \t"); token; token = strtok(NULL, " \t")) {
+        char key[16];
+        int value;
+        if (sscanf(token, "%15[^=]=%d", key, &value) != 2)
+            continue;
+        value = clamp_speed(value);
+        if (strcmp(key, "go") == 0)        { speed_go = value;   changed = 1; }
+        else if (strcmp(key, "back") == 0) { speed_back = value; changed = 1; }
+        else if (strcmp(key, "turn") == 0) { speed_turn = value; changed = 1; }
+    }
+    if (changed) {
+        printf("speed go=%d back=%d turn=%d\n", speed_go, speed_back, speed_turn);
+        fflush(stdout);
+    }
+}
+
+static void poll_speed(void)
+{
+    struct pollfd filed = { .fd = STDIN_FILENO, .events = POLLIN };
+    if (poll(&filed, 1, 0) <= 0)
+        return;
+    char line[128];
+    if (!fgets(line, sizeof line, stdin))
+        return;
+    apply_speed_line(line);
+}
 
 static volatile sig_atomic_t stop_requested;
 
@@ -233,7 +276,8 @@ int main(int argc, char *argv[])
 {
     int servo_test = (argc == 2 || argc == 3) && strcmp(argv[1], "--servo-test") == 0;
     int servo_position = argc == 4 && strcmp(argv[1], "--servo-position") == 0;
-    if (argc != 1 && !servo_test && !servo_position) {
+    int speed_probe = argc == 2 && strcmp(argv[1], "--speed-probe") == 0;
+    if (argc != 1 && !servo_test && !servo_position && !speed_probe) {
         fprintf(stderr, "Usage: %s [--servo-test [0-15] | --servo-position <13|14> <%d-%d>]\n",
                 argv[0], SERVO_POSITION_MIN, SERVO_POSITION_MAX);
         return 1;
@@ -265,6 +309,19 @@ int main(int argc, char *argv[])
         servo_angle = (int)angle;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (speed_probe) {
+        for (int i = 0; i < 500; i++) {
+            struct pollfd filed = { .fd = STDIN_FILENO, .events = POLLIN };
+            if (poll(&filed, 1, 10) > 0) {
+                char line[128];
+                if (!fgets(line, sizeof line, stdin))
+                    break;
+                apply_speed_line(line);
+            }
+        }
+        printf("probe end go=%d back=%d turn=%d\n", speed_go, speed_back, speed_turn);
+        return 0;
+    }
     if (wiringPiSetup() < 0) {
         fputs("WiringPi setup failed\n", stderr);
         return 1;
@@ -316,8 +373,11 @@ int main(int argc, char *argv[])
         return 1;
     }
     puts("ok");
+    printf("超声波避障启动：GO %d / BACK %d / TURN %d\n",
+           speed_go, speed_back, speed_turn);
 
     while (!stop_requested) {
+        poll_speed();
         float front = measure_at(90);
         if (stop_requested) {
             break;
@@ -329,7 +389,7 @@ int main(int argc, char *argv[])
         }
         if (front >= OBSTACLE_CM) {
             printf("Front: %.1f cm, servo centered\n", front);
-            t_up(60, 0);
+            t_up(speed_go, 0);
             continue;
         }
 
@@ -338,7 +398,7 @@ int main(int argc, char *argv[])
         if (stop_requested) {
             break;
         }
-        t_down(50, 500);
+        t_down(speed_back, 500);
         t_stop(200);
 
         float left = measure_at(175);
@@ -347,13 +407,13 @@ int main(int argc, char *argv[])
             continue;
         }
         if (right > OBSTACLE_CM && left > OBSTACLE_CM) {
-            t_left(50, 100);
+            t_left(speed_turn, 100);
             t_stop(0);
         } else {
             if (left > right) {
-                t_left(50, 300);
+                t_left(speed_turn, 300);
             } else {
-                t_right(50, 300);
+                t_right(speed_turn, 300);
             }
             t_stop(100);
         }
