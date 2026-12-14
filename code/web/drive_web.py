@@ -268,7 +268,7 @@ class Publisher:
             if code != 0:
                 raise OSError(last_line(output) or "git add 失败")
             code, output = await self._git(
-                "commit", "-m", f"picture(s) uplode:{stamp}", "--", "resources")
+                "commit", "-m", f"picture(s) upload:{stamp}", "--", "resources")
             if code != 0:
                 raise OSError(last_line(output) or "git commit 失败")
         code, output = await self._git("push")
