@@ -46,6 +46,11 @@ MODES = {
     "csbbz": ("超声波避障", str(CODE / "avoid" / "csbbz")),
 }
 
+# 循迹改在电机守护进程内部运行（它同时负责超声波/红外避障仲裁），
+# 不再 ONZ 让出引脚、也不起子进程。bz / csbbz 仍作为单模块测试。
+DAEMON_MODES = {"xj1"}
+XUNJI_COMMAND = b"ONX"
+
 # Speed configuration: one global value drives the manual remote and scales a
 # mode that follows it; each mode also keeps its own editable scheme. 50 is the
 # neutral point (global 50 == every mode's compiled defaults).
@@ -875,6 +880,20 @@ class ModeRunner:
         if self.busy():
             await self.send("mode error 已有模式在运行")
             return
+        if name in DAEMON_MODES:
+            # 循迹跑在电机守护进程内部，它同时负责超声波/红外避障仲裁。
+            self.name = name
+            try:
+                self.writer.write(XUNJI_COMMAND)
+                await self.writer.drain()
+            except OSError:
+                self.name = None
+                await self.send("mode error 电机后台不可用")
+                return
+            self.started = asyncio.get_running_loop().time()
+            await self.send(f"mode state {name} running")
+            self.task = asyncio.create_task(self.supervise_daemon())
+            return
         self.name = name
         try:
             await self.hold()
@@ -925,6 +944,24 @@ class ModeRunner:
         except (OSError, RuntimeError, TimeoutError):
             pass
 
+    async def supervise_daemon(self):
+        """循迹跑在守护进程里，这里只做超时看护。"""
+        loop = asyncio.get_running_loop()
+        name = self.name
+        try:
+            while loop.time() - self.started <= MODE_MAX_SECONDS:
+                await asyncio.sleep(0.5)
+            await self.send(f"mode log {name} 超时，自动停车")
+            try:
+                self.writer.write(b"ONE")
+                await self.writer.drain()
+            except OSError:
+                pass
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self.process = None
+
     async def supervise(self):
         loop = asyncio.get_running_loop()
         process = self.process
@@ -972,7 +1009,24 @@ class ModeRunner:
             self.task = None
             await self.send("mode state - idle")
 
-    async def stop(self):
+    async def stop(self, send_stop=True):
+        if self.name in DAEMON_MODES:
+            task, self.task = self.task, None
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if send_stop:
+                try:
+                    self.writer.write(b"ONE")
+                    await self.writer.drain()
+                except OSError:
+                    pass
+            self.name = None
+            await self.send("mode state - idle")
+            return
         process = self.process
         if process is None:
             try:
@@ -1155,6 +1209,10 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
             raise ValueError
         if release_message is not None:
             msg = "ONE"
+        # 循迹（内建于守护进程）运行中按遥控：立刻退出循迹、转入手动。
+        # 这里不发 ONE —— 由守护进程自己判断：避障中则丢弃，否则退出循迹执行。
+        if mode is not None and mode.name in DAEMON_MODES:
+            await mode.stop(send_stop=False)
         # Repeat movement to refresh the existing C watchdog. One stop suffices.
         if msg != "ONE" or previous != msg:
             if msg != "ONE" and ir is not None:
