@@ -1,0 +1,32 @@
+{
+  "global": 50,
+  "modes": {
+    "xj1": {
+      "follow": false,
+      "params": {
+        "go": 35,
+        "turn": 50,
+        "back": 35
+      }
+    },
+    "bz": {
+      "follow": false,
+      "params": {
+        "go": 40,
+        "fast": 55,
+        "slow": 22,
+        "turn": 42,
+        "back": 35
+      }
+    },
+    "csbbz": {
+      "follow": false,
+      "params": {
+        "go": 50,
+        "back": 40,
+        "turn": 40
+      }
+    }
+  },
+  "records": []
+}

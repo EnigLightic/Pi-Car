@@ -518,7 +518,12 @@ function connect() {
       }
       return;
     }
-    if (text.startsWith("pause ") || text.startsWith("release ")) {
+    if (text.startsWith("pause ")) {
+      // 服务端因长时间无消息进入暂停互锁：首页只发模式指令，直接解除
+      send("release " + text.slice(6));
+      return;
+    }
+    if (text.startsWith("release ")) {
       return;
     }
     if (text.startsWith("ack ") || text.startsWith("alarm ") || text.startsWith("beep")) {
