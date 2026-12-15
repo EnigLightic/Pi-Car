@@ -71,7 +71,7 @@ enum {
 enum motion {
     STOPPED, FORWARD, BACK, LEFT, RIGHT, FORWARD_LEFT, FORWARD_RIGHT,
     BACK_LEFT, BACK_RIGHT, TURN_ROUND, PIVOT_LEFT, PIVOT_RIGHT, HOLD, RESUME,
-    START_XUNJI, SET_SPEED, INVALID
+    START_XUNJI, SET_SPEED, SET_XJ_GO, SET_XJ_TURN, SET_XJ_BACK, INVALID
 };
 
 /* Signed PWM: A is the left side and B is the right side. */
@@ -84,7 +84,9 @@ static const struct { const char *name; int a, b; } drive[] = {
     [TURN_ROUND] = {"turn-round", 30, -30},
     [PIVOT_LEFT] = {"pivot-left", 0, SPEED}, [PIVOT_RIGHT] = {"pivot-right", SPEED, 0},
     [HOLD] = {"hold", 0, 0}, [RESUME] = {"resume", 0, 0},
-    [START_XUNJI] = {"xunji", 0, 0}, [SET_SPEED] = {"speed", 0, 0}
+    [START_XUNJI] = {"xunji", 0, 0}, [SET_SPEED] = {"speed", 0, 0},
+    [SET_XJ_GO] = {"xj-go", 0, 0}, [SET_XJ_TURN] = {"xj-turn", 0, 0},
+    [SET_XJ_BACK] = {"xj-back", 0, 0}
 };
 
 static int top_speed = SPEED;
@@ -109,6 +111,7 @@ struct controller {
     bool speed_frame;
     int speed_digits;
     int speed_value;
+    unsigned char speed_key;      /* 'V' 全局 / 'g' 't' 'b' 循迹 */
 };
 
 static volatile sig_atomic_t exit_requested;
@@ -248,6 +251,35 @@ static void set_signed(bool dry_run, int a, int b)
 #endif
 }
 
+/* 绝对占空比版本：循迹用，速度来自网页按模式卡片，不再乘全局 top_speed 缩放 */
+static void set_signed_abs(bool dry_run, int a, int b)
+{
+#ifdef WIFI_NO_GPIO
+    (void)dry_run; (void)a; (void)b;
+#else
+    if (dry_run)
+        return;
+    if (a > PWM_RANGE)  a = PWM_RANGE;
+    if (a < -PWM_RANGE) a = -PWM_RANGE;
+    if (b > PWM_RANGE)  b = PWM_RANGE;
+    if (b < -PWM_RANGE) b = -PWM_RANGE;
+
+    softPwmWrite(PWMA, 0);
+    softPwmWrite(PWMB, 0);
+    digitalWrite(AIN1, LOW);
+    digitalWrite(AIN2, LOW);
+    digitalWrite(BIN1, LOW);
+    digitalWrite(BIN2, LOW);
+
+    if (a != 0)
+        digitalWrite(a > 0 ? AIN1 : AIN2, HIGH);
+    if (b != 0)
+        digitalWrite(b > 0 ? BIN1 : BIN2, HIGH);
+    softPwmWrite(PWMA, abs(a));
+    softPwmWrite(PWMB, abs(b));
+#endif
+}
+
 static bool in_xunji;
 
 static void stop_motors(struct controller *control, const char *reason)
@@ -324,7 +356,13 @@ static enum motion read_command_byte(struct controller *control, unsigned char b
         if (++control->speed_digits == 3) {
             control->speed_frame = false;
             *complete = true;
-            return SET_SPEED;
+            switch (control->speed_key) {
+            case 'V': return SET_SPEED;
+            case 'g': return SET_XJ_GO;
+            case 't': return SET_XJ_TURN;
+            case 'b': return SET_XJ_BACK;
+            default:  return SET_SPEED;
+            }
         }
         return STOPPED;
     }
@@ -332,10 +370,11 @@ static enum motion read_command_byte(struct controller *control, unsigned char b
     static const unsigned char prefix[] = {'O', 'N'};
     if (offset < sizeof prefix)
         return byte == prefix[offset] ? STOPPED : INVALID;
-    if (offset == 2 && byte == 'V') {
+    if (offset == 2 && (byte == 'V' || byte == 'g' || byte == 't' || byte == 'b')) {
         control->speed_frame = true;
         control->speed_digits = 0;
         control->speed_value = 0;
+        control->speed_key = byte;
         return STOPPED;
     }
     *complete = true;
@@ -561,6 +600,9 @@ static bool safety_tick(struct controller *control, int64_t now)
 /* ============================================================
  * 内建循迹（逻辑取自 trace/xj1.c）
  * ============================================================ */
+static int xj_go_speed = XJ_GO;
+static int xj_turn_speed = XJ_TURN;
+static int xj_back_speed = XJ_BACK;
 static int xj_last_turn = -1;
 static int xj_lost_dir = -1;
 static int xj_corner_loss = 0;
@@ -583,7 +625,7 @@ static void xunji_reset(void)
 static void xj_go(struct controller *control)
 {
     if (xj_cur_dir != 0) { xj_cur_dir = 0; xj_dir_at = millis(); }
-    set_signed(control->dry_run, XJ_GO, XJ_GO);
+    set_signed_abs(control->dry_run, xj_go_speed, xj_go_speed);
 }
 
 static void xj_turn(struct controller *control, int dir)
@@ -603,14 +645,14 @@ static void xj_turn(struct controller *control, int dir)
     ld = dir;
     rd = -dir;
 #endif
-    set_signed(control->dry_run, ld * XJ_TURN, rd * XJ_TURN);
+    set_signed_abs(control->dry_run, ld * xj_turn_speed, rd * xj_turn_speed);
 }
 
 static void xj_back(struct controller *control)
 {
     xj_cur_dir = 0;
     xj_dir_at = millis();
-    set_signed(control->dry_run, -XJ_BACK, -XJ_BACK);
+    set_signed_abs(control->dry_run, -xj_back_speed, -xj_back_speed);
 }
 
 static bool xunji_tick(struct controller *control, unsigned int now)
@@ -725,6 +767,15 @@ static bool process_bytes(struct controller *control, const unsigned char *data,
             char message[32];
             snprintf(message, sizeof message, "speed %d", value);
             trace(message);
+            continue;
+        }
+        if (motion == SET_XJ_GO || motion == SET_XJ_TURN || motion == SET_XJ_BACK) {
+            int value = control->speed_value;
+            if (value < 0)   value = 0;
+            if (value > 100) value = 100;
+            if (motion == SET_XJ_GO)        xj_go_speed = value;
+            else if (motion == SET_XJ_TURN) xj_turn_speed = value;
+            else                            xj_back_speed = value;
             continue;
         }
         if (control->held) {

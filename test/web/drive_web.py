@@ -673,12 +673,14 @@ class GimbalSession:
 class IrRemote:
     """Run the LIRC remote control as a child process.
 
-    ir_car.c drives the wheel pins itself, so it runs while the page is idle
-    and is stopped the moment the page takes the wheels over.
+    ir_car.c sends its motion commands to the motor daemon over TCP, so it
+    runs while the page is idle and is stopped the moment the page takes the
+    wheels over (the daemon accepts a single client).
     """
 
-    def __init__(self, program):
+    def __init__(self, program, port=2001):
         self.program = program
+        self.port = port
         self.process = None
 
     def running(self):
@@ -692,7 +694,7 @@ class IrRemote:
             return
         try:
             self.process = await asyncio.create_subprocess_exec(
-                self.program, "--drive",
+                self.program, "--drive", "--port", str(self.port),
                 cwd=os.path.dirname(self.program) or "/",
                 stdin=asyncio.subprocess.DEVNULL,
                 start_new_session=True)
@@ -890,6 +892,7 @@ class ModeRunner:
                 self.name = None
                 await self.send("mode error 电机后台不可用")
                 return
+            await self.send_xunji_speed()
             self.started = asyncio.get_running_loop().time()
             await self.send(f"mode state {name} running")
             self.task = asyncio.create_task(self.supervise_daemon())
@@ -929,8 +932,22 @@ class ModeRunner:
         await self.update_speed()
         self.task = asyncio.create_task(self.supervise())
 
+    async def send_xunji_speed(self):
+        """把循迹的 go/turn/back 速度发给守护进程（ONg### ONt### ONb###）。"""
+        params = self.speeds.effective("xj1")
+        frame = "".join(f"ON{key}{params[name]:03d}"
+                        for key, name in (("g", "go"), ("t", "turn"), ("b", "back")))
+        try:
+            self.writer.write(frame.encode("ascii"))
+            await self.writer.drain()
+        except OSError:
+            pass
+
     async def update_speed(self):
         """Push the effective speed scheme into the running mode's stdin."""
+        if self.name in DAEMON_MODES:
+            await self.send_xunji_speed()
+            return
         process = self.process
         if process is None or process.returncode is not None or self.name is None:
             return
@@ -1230,13 +1247,15 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
     camera = Camera()
     publisher = Publisher()
     speeds = Speeds()
-    ir = IrRemote(ir_program) if ir_program else None
+    ir = IrRemote(ir_program, motor_port) if ir_program else None
 
     async def handle(ws):
         if owner.locked():
             await ws.close(4001, "busy")
             return
         async with owner:
+            if ir is not None:
+                await ir.stop()  # 页面接管：先让红外遥控断开电机服务
             writer = None
             tasks = []
             alarm = Alarm()
