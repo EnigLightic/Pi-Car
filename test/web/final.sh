@@ -69,6 +69,20 @@ elif [ ! -x "$motor_program" ]; then
     exit 1
 fi
 
+# 2d) 模式程序（单模块测试 + 警报）：源码比二进制新就重新编译
+build_bin() {
+    src=$1
+    shift
+    out=${src%.c}
+    if [ -f "$src" ] && { [ ! -x "$out" ] || [ "$src" -nt "$out" ]; }; then
+        echo "building $out from $src"
+        gcc -O2 -o "$out" "$src" "$@"
+    fi
+}
+build_bin "$code/avoid/bz.c" -lwiringPi
+build_bin "$code/avoid/csbbz.c" "$code/common/pca9685.c" -I"$code/common" -lwiringPi
+build_bin "$code/sound/alarm_music.c" -lwiringPi
+
 # 2c) 网页的 Python 运行环境：优先本目录 .venv，没有就复用别的仓库的 .venv
 python_bin=""
 for candidate in \
