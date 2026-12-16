@@ -79,6 +79,7 @@ build_bin() {
         gcc -O2 -o "$out" "$src" "$@"
     fi
 }
+build_bin "$code/trace/xj1.c" -lwiringPi
 build_bin "$code/avoid/bz.c" -lwiringPi
 build_bin "$code/avoid/csbbz.c" "$code/common/pca9685.c" -I"$code/common" -lwiringPi
 build_bin "$code/sound/alarm_music.c" -lwiringPi

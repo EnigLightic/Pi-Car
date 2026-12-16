@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>cherry5 · 赛车驾驶舱</title>
+<style>
+  :root {
+    --bg:#05080c; --panel:#0d141c; --line:#1c2836;
+    --text:#e6ecf3; --muted:#7b8fa4; --accent:#34d399; --blue:#7dd3fc;
+    --amber:#fbbf24; --red:#f87171;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; }
+  body {
+    background:var(--bg); color:var(--text); overflow:hidden; overscroll-behavior:none;
+    font:14px/1.4 -apple-system,"Segoe UI","Noto Sans SC","PingFang SC",sans-serif;
+    display:flex; flex-direction:column; gap:8px;
+    padding:10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent;
+  }
+  .topbar { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+  .pill { padding:3px 10px; border-radius:999px; background:#2a3140; color:#cfd8e3; font-size:12px; white-space:nowrap; }
+  .pill.ok { background:rgba(52,211,153,.16); color:#6fd39a; }
+  .pill.warn { background:rgba(251,191,36,.16); color:#e0a95e; }
+  .pill.bad { background:rgba(248,113,113,.16); color:#f0a5a5; }
+  .chip b { color:var(--blue); font-variant-numeric:tabular-nums; }
+  .topbar a.home {
+    margin-left:auto; text-decoration:none; color:#9db6cf;
+    border:1px solid var(--line); padding:4px 10px; border-radius:8px; font-size:12px;
+  }
+
+  .stage { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
+  .screen {
+    position:relative; flex:1; min-height:0; border-radius:16px; overflow:hidden;
+    background:#0a1017; border:1px solid var(--line);
+  }
+  #cam { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .nocam {
+    position:absolute; inset:0; display:flex; flex-direction:column; gap:4px;
+    align-items:center; justify-content:center; text-align:center;
+    color:#4a6076; font-size:13px; padding:0 20px;
+  }
+  .nocam small { font-size:11px; color:#3c5065; }
+  .hud { position:absolute; inset:0; padding:10px 12px; display:flex; flex-direction:column;
+         justify-content:space-between; pointer-events:none; }
+  .hud-row { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+  .dist { display:flex; align-items:baseline; gap:4px; color:#cfe3f7; text-shadow:0 1px 4px #000; }
+  .dist b { font-size:28px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .dist small { font-size:12px; color:#9db6cf; }
+  .lamps { display:flex; align-items:center; gap:6px; font-size:11px; color:#9db6cf;
+           background:rgba(6,12,18,.55); padding:5px 8px; border-radius:999px; backdrop-filter:blur(4px); }
+  .lamp { width:14px; height:14px; border-radius:4px; background:rgba(255,255,255,.12); display:inline-block; }
+  .lamp.on { background:var(--amber); box-shadow:0 0 8px rgba(251,191,36,.7); }
+  .lamp.line.on { background:var(--accent); box-shadow:0 0 8px rgba(52,211,153,.7); }
+  .modebadge { display:flex; flex-direction:column; align-items:flex-end; gap:5px; }
+  .mode {
+    font-size:12px; padding:4px 10px; border-radius:999px; background:rgba(6,12,18,.55);
+    color:#cfe3f7; backdrop-filter:blur(4px);
+  }
+  .avoid {
+    display:none; font-size:12px; padding:4px 10px; border-radius:999px;
+    background:rgba(251,191,36,.2); color:#f3c76b; border:1px solid rgba(251,191,36,.35);
+  }
+  .avoid.show { display:block; animation:pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity:.55; } }
+
+  .gauge { display:flex; align-items:center; gap:10px; padding:0 4px; }
+  .gauge .num { font-size:30px; font-weight:700; font-variant-numeric:tabular-nums; min-width:64px; text-align:right; color:#dff3ff; }
+  .gauge .unit { font-size:12px; color:var(--muted); margin-right:4px; }
+  .gauge .bar { flex:1; height:7px; border-radius:4px; background:#1a2431; overflow:hidden; }
+  .gauge .bar i { display:block; height:100%; width:50%; background:linear-gradient(90deg,#2f9e5e,#7dd3fc); transition:width .12s linear; }
+  .gauge .cap { font-size:11px; color:var(--muted); }
+
+  .controls { display:flex; gap:10px; align-items:center; height:146px; flex:none; }
+  .stick {
+    position:relative; width:140px; height:140px; flex:none; border-radius:50%;
+    background:radial-gradient(circle at 50% 45%, #101c28, #0a121b 66%);
+    border:1px solid #22303f; touch-action:none;
+  }
+  .stick.small { width:112px; height:112px; }
+  .stick .ring { position:absolute; inset:22px; border-radius:50%; border:1px dashed rgba(125,211,252,.18); pointer-events:none; }
+  .stick .knob {
+    position:absolute; left:50%; top:50%; width:48px; height:48px; border-radius:50%;
+    background:radial-gradient(circle at 35% 30%, #3d5872, #1f2e3f);
+    border:1px solid #4a6885; transform:translate(-50%,-50%);
+    box-shadow:0 4px 14px rgba(0,0,0,.5); pointer-events:none;
+  }
+  .stick.small .knob { width:38px; height:38px; }
+  .stick .cap {
+    position:absolute; left:50%; bottom:-16px; transform:translateX(-50%);
+    font-size:10px; color:#516274; white-space:nowrap;
+  }
+  .pedals { flex:1; display:flex; flex-direction:column; gap:8px; justify-content:center; min-width:0; }
+  .pedals label { font-size:11px; color:var(--muted); display:flex; justify-content:space-between; }
+  input[type="range"] { width:100%; accent-color:var(--accent); }
+  .brake {
+    flex:none; padding:16px 0; border-radius:14px; border:1px solid #6e2c2c;
+    background:#3a1c1c; color:#f0b5b5; font:inherit; font-size:15px; font-weight:700;
+    letter-spacing:.12em; touch-action:none;
+  }
+  .brake:active { background:#5a2626; }
+  .aux { display:flex; gap:8px; flex:none; }
+  .auxbtn {
+    flex:1; font:inherit; font-size:13px; border-radius:11px; border:1px solid var(--line);
+    background:#131c26; color:#cfe3f7; padding:10px 6px;
+  }
+  .auxbtn.on { border-color:#2b6b48; background:#17311f; color:#8fe3b0; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="pill" id="link">连接中…</span>
+  <span class="chip">RTT <b id="rtt">—</b> ms</span>
+  <span class="chip">FPS <b id="fps">—</b></span>
+  <a class="home" href="/">首页</a>
+</header>
+
+<main class="stage">
+  <div class="screen">
+    <div class="nocam" id="nocam">摄像头未启动<small>在首页 → 手动页开启 8080 推流后刷新</small></div>
+    <img id="cam" alt="" hidden>
+    <div class="hud">
+      <div class="hud-row">
+        <div class="dist"><b id="dist">—</b><small>cm</small></div>
+        <div class="modebadge">
+          <span class="mode" id="mode">手动</span>
+          <span class="avoid" id="avoid">避障接管中</span>
+        </div>
+      </div>
+      <div class="hud-row" style="justify-content:flex-start">
+        <div class="lamps">
+          <span>红外</span><i class="lamp" id="irL"></i><i class="lamp" id="irR"></i>
+          <span style="margin-left:6px">循线</span>
+          <i class="lamp line" id="lnL"></i><i class="lamp line" id="lnC"></i><i class="lamp line" id="lnR"></i>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="gauge">
+    <span class="num" id="speedNum">50</span><span class="unit">%</span>
+    <div class="bar"><i id="speedBar"></i></div>
+    <span class="cap">油门</span>
+  </div>
+
+  <div class="controls">
+    <div class="stick" id="stick">
+      <div class="ring"></div>
+      <div class="knob"></div>
+      <span class="cap">驾驶</span>
+    </div>
+    <div class="pedals">
+      <label><span>油门</span><span id="throttleVal">50</span></label>
+      <input id="throttle" type="range" min="20" max="100" step="1" value="50">
+      <button id="brake" class="brake">刹 车</button>
+    </div>
+    <div class="stick small" id="gstick">
+      <div class="ring"></div>
+      <div class="knob"></div>
+      <span class="cap">云台</span>
+    </div>
+  </div>
+
+  <div class="aux">
+    <button id="gcenter" class="auxbtn">回 中</button>
+    <button id="alarmBtn" class="auxbtn">🔔 报警音乐</button>
+    <button id="avoidBtn" class="auxbtn on">避障：开</button>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const linkEl = $("link"), distEl = $("dist"), modeEl = $("mode"), avoidEl = $("avoid");
+const irL = $("irL"), irR = $("irR"), lnL = $("lnL"), lnC = $("lnC"), lnR = $("lnR");
+const speedNum = $("speedNum"), speedBar = $("speedBar"), throttle = $("throttle"), throttleVal = $("throttleVal");
+const brakeBtn = $("brake"), cam = $("cam"), nocam = $("nocam");
+const rttEl = $("rtt"), fpsEl = $("fps");
+const alarmBtn = $("alarmBtn"), avoidBtn = $("avoidBtn"), gcenter = $("gcenter");
+
+const MOTION_TIMEOUT = 450, SESSION_TIMEOUT = 1500;
+let ws = null, online = false, pending = 0, lastAck = 0;
+let cmd = "ONE";
+let pingSent = 0;
+let throttleTimer = 0;
+let alarmOn = false, avoidOn = true;
+
+function setLink(text, kind) { linkEl.textContent = text; linkEl.className = "pill" + (kind ? " " + kind : ""); }
+
+/* ---------------- 虚拟摇杆（通用） ---------------- */
+function makeStick(el, onChange) {
+  const knob = el.querySelector(".knob");
+  let active = false;
+  const pos = (e) => {
+    const r = el.getBoundingClientRect();
+    let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+    let dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    return {x: dx, y: dy};
+  };
+  const move = (p) => {
+    const r = el.clientWidth / 2 - knob.clientWidth / 2;
+    knob.style.transform =
+      `translate(calc(-50% + ${p.x * r}px), calc(-50% + ${p.y * r}px))`;
+  };
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    active = true;
+    const p = pos(e); move(p); onChange(p, true);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!active || !el.hasPointerCapture(e.pointerId)) return;
+    const p = pos(e); move(p); onChange(p, true);
+  });
+  const end = () => {
+    if (!active) return;
+    active = false;
+    move({x:0, y:0});
+    onChange({x:0, y:0}, false);
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+  el.addEventListener("lostpointercapture", end);
+}
+
+/* ---------------- 遥测轮询 ---------------- */
+const modeName = {0:"手动", 1:"循迹", 2:"单模块测试"};
+async function pollTelemetry() {
+  try {
+    const r = await fetch("/tele", {cache:"no-store"});
+    const t = await r.json();
+    if (!t || !t.on) { distEl.textContent = "—"; modeEl.textContent = "手动"; return; }
+    distEl.textContent = t.d >= 0 ? t.d : "—";
+    modeEl.textContent = modeName[t.m] || "手动";
+    avoidEl.classList.toggle("show", t.a === 1);
+    if (typeof t.safe === "number") { avoidOn = t.safe === 1; paintAux(); }
+    irL.classList.toggle("on", (t.ir & 1) !== 0);
+    irR.classList.toggle("on", (t.ir & 2) !== 0);
+    lnL.classList.toggle("on", (t.s & 4) !== 0);
+    lnC.classList.toggle("on", (t.s & 2) !== 0);
+    lnR.classList.toggle("on", (t.s & 1) !== 0);
+  } catch (e) { /* ignore */ }
+}
+setInterval(pollTelemetry, 150);
+
+/* ---------------- 按钮状态 ---------------- */
+function paintAux() {
+  alarmBtn.textContent = alarmOn ? "🔔 报警音乐：开" : "🔔 报警音乐";
+  alarmBtn.classList.toggle("on", alarmOn);
+  avoidBtn.textContent = avoidOn ? "避障：开" : "避障：关";
+  avoidBtn.classList.toggle("on", avoidOn);
+}
+
+/* ---------------- FPS ---------------- */
+let frameCount = 0, fpsT0 = performance.now();
+function fpsLoop(t) {
+  frameCount++;
+  if (t - fpsT0 >= 500) {
+    fpsEl.textContent = Math.round(frameCount * 1000 / (t - fpsT0));
+    frameCount = 0; fpsT0 = t;
+  }
+  requestAnimationFrame(fpsLoop);
+}
+requestAnimationFrame(fpsLoop);
+
+/* ---------------- 方向向量 -> 指令 ---------------- */
+function vecToCmd(x, y) {
+  const len = Math.hypot(x, y);
+  if (len < 0.3) return "ONE";
+  let ang = Math.atan2(x, -y) * 180 / Math.PI;
+  if (ang < 0) ang += 360;
+  const idx = Math.round(ang / 45) % 8;
+  return ["ONA","ONN","OND","ONP","ONB","ONO","ONC","ONM"][idx];
+}
+
+let stickVec = {x:0, y:0}, stickActive = false;
+const keyVec = {x:0, y:0};
+const KEYMAP = {
+  KeyW:{x:0,y:-1}, ArrowUp:{x:0,y:-1},
+  KeyS:{x:0,y:1},  ArrowDown:{x:0,y:1},
+  KeyA:{x:-1,y:0}, ArrowLeft:{x:-1,y:0},
+  KeyD:{x:1,y:0},  ArrowRight:{x:1,y:0},
+};
+function applyVec() {
+  const v = stickActive ? stickVec : keyVec;
+  const next = vecToCmd(v.x, v.y);
+  if (next !== cmd) { cmd = next; sendNow(true); }
+}
+
+makeStick($("stick"), (p, active) => {
+  stickActive = active;
+  stickVec = p;
+  applyVec();
+});
+
+/* 云台摇杆：方向 -> gimbal 指令（每 160ms 一步 10°） */
+let gVec = {x:0, y:0};
+makeStick($("gstick"), (p) => { gVec = p; });
+setInterval(() => {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const len = Math.hypot(gVec.x, gVec.y);
+  if (len < 0.35) return;
+  let action;
+  if (Math.abs(gVec.x) > Math.abs(gVec.y))
+    action = gVec.x > 0 ? "right" : "left";
+  else
+    action = gVec.y > 0 ? "down" : "up";
+  ws.send("gimbal " + action);
+}, 160);
+gcenter.addEventListener("click", () => {
+  if (online && ws && ws.readyState === WebSocket.OPEN) ws.send("gimbal center");
+});
+
+/* ---------------- 键盘（可选） ---------------- */
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space") { e.preventDefault(); cmd = "ONE"; sendNow(true); return; }
+  const m = KEYMAP[e.code];
+  if (!m) return;
+  e.preventDefault();
+  keyVec.x = Math.max(-1, Math.min(1, keyVec.x + m.x));
+  keyVec.y = Math.max(-1, Math.min(1, keyVec.y + m.y));
+  if (!stickActive) applyVec();
+});
+window.addEventListener("keyup", (e) => {
+  const m = KEYMAP[e.code];
+  if (!m) return;
+  keyVec.x -= m.x; keyVec.y -= m.y;
+  if (!stickActive) applyVec();
+});
+
+/* ---------------- 刹车 ---------------- */
+brakeBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); cmd = "ONE"; sendNow(true); });
+brakeBtn.addEventListener("pointerup", () => { cmd = "ONE"; sendNow(true); });
+brakeBtn.addEventListener("pointercancel", () => { cmd = "ONE"; sendNow(true); });
+
+/* ---------------- 油门 ---------------- */
+throttle.addEventListener("input", () => {
+  throttleVal.textContent = throttle.value;
+  speedNum.textContent = throttle.value;
+  speedBar.style.width = throttle.value + "%";
+  clearTimeout(throttleTimer);
+  throttleTimer = setTimeout(() => {
+    if (online && ws.readyState === WebSocket.OPEN)
+      ws.send("speed set " + JSON.stringify({global: parseInt(throttle.value, 10)}));
+  }, 250);
+});
+function setThrottle(v) {
+  v = Math.max(20, Math.min(100, parseInt(v, 10) || 50));
+  throttle.value = v; throttleVal.textContent = v;
+  speedNum.textContent = v; speedBar.style.width = v + "%";
+}
+
+/* ---------------- 报警音乐 / 避障开关 ---------------- */
+alarmBtn.addEventListener("click", () => {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(alarmOn ? "alarm off" : "alarm on");
+});
+avoidBtn.addEventListener("click", () => {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(avoidOn ? "avoid off" : "avoid on");
+});
+
+/* ---------------- WebSocket ---------------- */
+function sendNow(force = false) {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const elapsed = performance.now() - lastAck;
+  if (elapsed >= SESSION_TIMEOUT) { reconnect(); return; }
+  if (elapsed >= MOTION_TIMEOUT && cmd !== "ONE") { cmd = "ONE"; }
+  if (!pending || force) { ws.send(cmd); pending++; }
+}
+function reconnect() {
+  if (ws) { try { ws.close(); } catch (e) {} }
+  ws = null; online = false; pending = 0; cmd = "ONE";
+  lastAck = performance.now();
+  setLink("断开，重连中…", "warn");
+  setTimeout(connect, 1500);
+}
+
+function connect() {
+  setLink("连接中…", "warn");
+  ws = new WebSocket("ws://" + location.host + "/control");
+  ws.onmessage = (ev) => {
+    const text = String(ev.data);
+    lastAck = performance.now();
+    if (text === "ready") {
+      online = true; pending = 0; lastAck = performance.now();
+      setLink("已连接", "ok");
+      ws.send("speed get");
+      ws.send("ONE"); pending++;
+      return;
+    }
+    if (text.startsWith("alarm ")) {
+      alarmOn = text === "alarm on";
+      paintAux();
+      return;
+    }
+    if (text === "avoid on" || text === "avoid off") {
+      avoidOn = text === "avoid on";
+      paintAux();
+      return;
+    }
+    if (text.startsWith("gimbal ")) return;
+    if (text === "pong") {
+      if (pingSent) rttEl.textContent = Math.round(performance.now() - pingSent);
+      return;
+    }
+    if (text.startsWith("pause ")) {
+      ws.send("release " + text.slice(6));
+      cmd = "ONE";
+      return;
+    }
+    if (text.startsWith("ack ")) {
+      pending = Math.max(0, pending - 1);
+      lastAck = performance.now();
+      return;
+    }
+    if (text.startsWith("speed ")) {
+      try {
+        const data = JSON.parse(text.slice(6));
+        if (typeof data.global === "number") setThrottle(data.global);
+      } catch (e) {}
+      return;
+    }
+    if (text.startsWith("mode state ")) {
+      const parts = text.split(" ");
+      const id = parts[2], state = parts[3];
+      modeEl.textContent = id === "-" ? "手动" : (state === "running" ? "自动模式" : modeEl.textContent);
+      return;
+    }
+  };
+  ws.onclose = (event) => {
+    online = false; pending = 0; cmd = "ONE";
+    if (event.code === 4000) { setLink("已被新页面接管", "warn"); return; }
+    setLink("未连接，重试中…", "warn");
+    setTimeout(connect, 2000);
+  };
+  ws.onerror = () => {};
+}
+
+setInterval(sendNow, 100);
+setInterval(() => {
+  if (online && ws && ws.readyState === WebSocket.OPEN) {
+    pingSent = performance.now();
+    try { ws.send("ping"); } catch (e) {}
+  }
+}, 1000);
+
+/* ---------------- 摄像头 ---------------- */
+cam.addEventListener("load", () => { cam.hidden = false; nocam.style.display = "none"; });
+cam.addEventListener("error", () => { cam.hidden = true; nocam.style.display = "flex"; });
+(function initCam() {
+  const u = new URL("/", location.href); u.port = "8080"; u.search = "?action=stream";
+  cam.src = u.href;
+})();
+
+connect();
+</script>
+</body>
+</html>

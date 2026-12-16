@@ -497,7 +497,7 @@ connect.onclick = () => {
     connect.textContent = "连接小车";
     state.textContent = "未连接";
     message.textContent = ({
-      4001:"已有其他页面在遥控", 4002:"控制超时，请重新连接",
+      4000:"已被新页面接管", 4001:"已有其他页面在遥控", 4002:"控制超时，请重新连接",
       4003:"电机服务忙或未启动", 1006:"连接中断，请重新连接"
     })[event.code] || "已断开";
     document.body.classList.remove("online");

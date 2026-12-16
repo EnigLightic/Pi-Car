@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""目标跟随：从 MJPEG 流抓帧，跟踪指定颜色或学习到的物品，每 150ms 输出一条车载指令。
+
+由 drive_web.py 以子进程方式启动，stdout 每行一条 ON* 指令（ONA/ONB/ONC/OND/ONE）。
+依赖系统 python3 的 Pillow + numpy（/usr/bin/python3）。
+用法:
+    follow.py [--color red]                      颜色模式
+    follow.py --target target.jpg                物品模式（拍照学习）
+"""
+import argparse
+import io
+import sys
+import time
+import urllib.request
+
+import numpy as np
+from PIL import Image
+
+# PIL HSV: H 0-255 对应 0-360°
+RANGES = {
+    "red": [(0, 12), (243, 255)],
+    "green": [(70, 110)],
+    "blue": [(130, 175)],
+    "yellow": [(25, 45)],
+}
+
+SIZE = (160, 120)
+MIN_PIXELS = 30
+
+# 物品外观模型：HSV 直方图分档
+HBINS, SBINS, VBINS = 16, 6, 4
+# 学习时只取目标照片中心这一块（避开背景）
+CROP = 0.6
+
+
+def frames(url):
+    stream = urllib.request.urlopen(url, timeout=5)
+    buf = b""
+    while True:
+        chunk = stream.read(4096)
+        if not chunk:
+            break
+        buf += chunk
+        start = buf.find(b"\xff\xd8")
+        end = buf.find(b"\xff\xd9", start + 2) if start != -1 else -1
+        if start != -1 and end != -1:
+            jpg = buf[start:end + 2]
+            buf = buf[end + 2:]
+            try:
+                yield Image.open(io.BytesIO(jpg))
+            except OSError:
+                continue
+        if len(buf) > 2_000_000:  # 防止垃圾数据堆积
+            buf = buf[-65536:]
+
+
+def detect_color(img, color):
+    img = img.convert("RGB").resize(SIZE)
+    hsv = np.asarray(img.convert("HSV"), dtype=np.uint8)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    mask = (s > 90) & (v > 60)
+    hue = np.zeros_like(h, dtype=bool)
+    for lo, hi in RANGES[color]:
+        hue |= (h >= lo) & (h <= hi)
+    mask &= hue
+    xs = np.nonzero(mask)[1]
+    if xs.size < MIN_PIXELS:
+        return None
+    return {"cx": xs.mean() / SIZE[0] - 0.5, "area": xs.size / (SIZE[0] * SIZE[1])}
+
+
+class ObjectModel:
+    """把学习到的物品照片转成 HSV 直方图，再对每一帧做反投影找它。"""
+
+    def __init__(self, path, box=None):
+        src = Image.open(path).convert("RGB")
+        w, h = src.size
+        if box and len(box) == 4 and box[2] > 0.005 and box[3] > 0.005:
+            bx = max(0.0, min(1.0, box[0]))
+            by = max(0.0, min(1.0, box[1]))
+            bw = max(0.0, min(1.0 - bx, box[2]))
+            bh = max(0.0, min(1.0 - by, box[3]))
+            region = (int(bx * w), int(by * h), int((bx + bw) * w), int((by + bh) * h))
+            crop = src.crop(region)
+        else:
+            region = (int(w * (0.5 - CROP / 2)), int(h * (0.5 - CROP / 2)),
+                      int(w * (0.5 + CROP / 2)), int(h * (0.5 + CROP / 2)))
+            crop = src.crop(region)
+        if crop.width < 8 or crop.height < 8:
+            raise ValueError("框选区域太小")
+        hsv = np.asarray(crop.convert("HSV"), dtype=np.uint8)
+        hb = (hsv[..., 0].astype(np.int32) * HBINS) // 256
+        sb = (hsv[..., 1].astype(np.int32) * SBINS) // 256
+        vb = (hsv[..., 2].astype(np.int32) * VBINS) // 256
+        hist = np.zeros((HBINS, SBINS, VBINS), dtype=np.float64)
+        np.add.at(hist, (hb, sb, vb), 1.0)
+        if hist.sum() < 100:
+            raise ValueError("目标照片几乎是空的")
+        self.hist = (hist / hist.max()).astype(np.float32)
+        # 参考面积：在目标照片上跑一次同样的识别，记录“学习时的目标大小”
+        self.ref_area = 0.05
+        try:
+            frac = float(self._mask(src).mean())
+            if frac > 0.005:
+                self.ref_area = frac
+        except Exception:
+            pass
+
+    def _mask(self, img):
+        small = img.convert("RGB").resize(SIZE)
+        hsv = np.asarray(small.convert("HSV"), dtype=np.uint8)
+        hb = (hsv[..., 0].astype(np.int32) * HBINS) // 256
+        sb = (hsv[..., 1].astype(np.int32) * SBINS) // 256
+        vb = (hsv[..., 2].astype(np.int32) * VBINS) // 256
+        return self.hist[hb, sb, vb] > 0.35
+
+    def detect(self, img):
+        mask = self._mask(img)
+        xs = np.nonzero(mask)[1]
+        if xs.size < MIN_PIXELS:
+            return None
+        return {"cx": xs.mean() / SIZE[0] - 0.5,
+                "area": xs.size / (SIZE[0] * SIZE[1]),
+                "ref": self.ref_area}
+
+
+def decide(info):
+    if info is None:
+        return "ONE"
+    cx, area = info["cx"], info["area"]
+    if cx < -0.12:
+        return "ONC"          # 目标在左 → 左转
+    if cx > 0.12:
+        return "OND"          # 目标在右 → 右转
+    ref = info.get("ref")
+    if ref:
+        # 物品模式：以“学习时的目标大小”为基准保持距离
+        if area < ref * 0.75:
+            return "ONA"      # 比学习时小 → 目标远了，前进
+        if area > ref * 1.5:
+            return "ONB"      # 比学习时大 → 太近，后退
+    else:
+        if area < 0.025:
+            return "ONA"      # 颜色模式：目标远 → 前进
+        if area > 0.18:
+            return "ONB"      # 颜色模式：目标太近 → 后退
+    return "ONE"              # 距离合适 → 停车
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--url", default="http://127.0.0.1:8080/?action=stream")
+    parser.add_argument("--color", default="red", choices=sorted(RANGES))
+    parser.add_argument("--target", default=None, help="学习到的物品照片")
+    parser.add_argument("--box", default=None, help="框选区域 x,y,w,h（0~1 归一化）")
+    parser.add_argument("--step", type=float, default=0.15)
+    args = parser.parse_args()
+
+    try:
+        if args.target:
+            box = None
+            if args.box:
+                try:
+                    box = [float(v) for v in args.box.split(",")]
+                except ValueError:
+                    box = None
+            model = ObjectModel(args.target, box=box)
+            detect = model.detect
+            print("follow mode: object", file=sys.stderr, flush=True)
+        else:
+            detect = lambda frame: detect_color(frame, args.color)
+            print(f"follow mode: color {args.color}", file=sys.stderr, flush=True)
+    except Exception as error:
+        print(f"follow: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        print("ONE", flush=True)
+        time.sleep(1.0)
+        return
+
+    while True:
+        try:
+            for frame in frames(args.url):
+                print(decide(detect(frame)), flush=True)
+                time.sleep(args.step)
+        except Exception as error:  # 流断开/摄像头未启动 → 停车并重试
+            print("ONE", flush=True)
+            print(f"follow: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    main()

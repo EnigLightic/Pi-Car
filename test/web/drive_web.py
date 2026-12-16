@@ -24,6 +24,110 @@ from websockets.http11 import Response
 
 PAGE = Path(__file__).with_name("index.html").read_bytes()
 HOME = Path(__file__).with_name("home.html").read_bytes()
+RACE = Path(__file__).with_name("race.html").read_bytes()
+CONTROL = Path(__file__).with_name("control.html").read_bytes()
+GALLERY = Path(__file__).with_name("gallery.html").read_bytes()
+TELEMETRY = {"on": False, "d": -1, "ir": 0, "s": 0, "m": 0, "a": 0, "v": 50, "safe": 1,
+             "ph": 0, "wifi": 0, "pwr": 0, "follow": 0}
+
+FOLLOW = {"proc": None, "task": None, "active": False}
+
+
+async def refresh_host_status():
+    """Wi-Fi 信号与电源状态（/proc/net/wireless、vcgencmd throttled）。"""
+    try:
+        text = Path("/proc/net/wireless").read_text("ascii", errors="ignore")
+        for line in text.splitlines():
+            if "wlan0" in line:
+                fields = line.split()
+                TELEMETRY["wifi"] = int(float(fields[3]))
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "/usr/bin/vcgencmd", "get_throttled",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 2)
+        text = out.decode("ascii", "ignore").strip()
+        if "=" in text:
+            TELEMETRY["pwr"] = 1 if int(text.split("=", 1)[1], 16) & 0x1 else 0
+    except (OSError, ValueError, TimeoutError):
+        pass
+
+
+async def _host_status_loop():
+    while True:
+        await refresh_host_status()
+        await asyncio.sleep(2)
+
+
+async def follow_stop(writer=None):
+    proc, task = FOLLOW["proc"], FOLLOW["task"]
+    FOLLOW["proc"] = None
+    FOLLOW["task"] = None
+    FOLLOW["active"] = False
+    TELEMETRY["follow"] = 0
+    if proc is not None and proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    if task is not None and not task.done():
+        task.cancel()
+    if writer is not None:
+        try:
+            writer.write(b"ONE")
+            await asyncio.wait_for(writer.drain(), 0.5)
+        except (OSError, TimeoutError):
+            pass
+
+
+async def follow_start(ws, writer, color="red"):
+    color = color if color in ("red", "green", "blue", "yellow") else "red"
+    if FOLLOW["active"]:
+        await ws.send("follow on")
+        return
+    helper = Path(__file__).with_name("follow.py")
+    if not helper.exists():
+        await ws.send("follow error missing helper")
+        return
+    args = ["/usr/bin/python3", str(helper), "--color", color]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        await ws.send("follow error spawn failed")
+        return
+    FOLLOW["proc"] = proc
+    FOLLOW["active"] = True
+    TELEMETRY["follow"] = 1
+    try:
+        writer.write(b"ONV040")
+        await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+    except (OSError, TimeoutError):
+        pass
+    async def pump():
+        try:
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                cmd = line.decode("ascii", "ignore").strip().upper()
+                if cmd in COMMANDS:
+                    try:
+                        writer.write(cmd.encode("ascii"))
+                        await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+                    except (OSError, TimeoutError):
+                        break
+        finally:
+            try:
+                writer.write(b"ONE")
+                await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+            except (OSError, TimeoutError):
+                pass
+    FOLLOW["task"] = asyncio.create_task(pump())
+    await ws.send("follow on")
 COMMANDS = {"ONA", "ONB", "ONC", "OND", "ONE", "ONM", "ONN", "ONO", "ONP",
             "ONQ", "ONS", "ONT"}
 MOTION_TIMEOUT = 0.45
@@ -46,9 +150,9 @@ MODES = {
     "csbbz": ("超声波避障", str(CODE / "avoid" / "csbbz")),
 }
 
-# 循迹改在电机守护进程内部运行（它同时负责超声波/红外避障仲裁），
-# 不再 ONZ 让出引脚、也不起子进程。bz / csbbz 仍作为单模块测试。
-DAEMON_MODES = {"xj1"}
+# 与 code/ 一致：三个自动模式都是独立子进程（xj1 / bz / csbbz），
+# 运行期间 ONZ 让守护进程停手、退出后 ONY 交还，模块之间互不干扰。
+DAEMON_MODES = set()
 XUNJI_COMMAND = b"ONX"
 
 # Speed configuration: one global value drives the manual remote and scales a
@@ -212,7 +316,7 @@ class Speeds:
 STREAMER_DIR = "/home/pi/mjpg-streamer/mjpg-streamer-experimental"
 CAMERA_DEVICE = "/dev/v4l/by-id/usb-Generic_USB2.0_PC_CAMERA-video-index0"
 CAMERA_PORT = 8080
-CAMERA_INPUT = f"./input_uvc.so -d {CAMERA_DEVICE} -r 640x480 -f 15 -y -q 75 -n"
+CAMERA_INPUT = f"./input_uvc.so -d {CAMERA_DEVICE} -r 320x240 -f 10 -y -q 55 -n"
 CAMERA_OUTPUT = f"./output_http.so -p {CAMERA_PORT} -w ./www -n"
 CAMERA_GRACE = 0.9
 # Snapshot capture. The streamer serves single frames on /?action=snapshot, but
@@ -222,7 +326,7 @@ CAMERA_GRACE = 0.9
 # Only names this service produces are listed, so unrelated images stay hidden.
 CAPTURES = CODE.parent / "resources"
 CAPTURE_NAME = re.compile(r"\d{8}-\d{6}-\d{2}\.jpg")
-CAPTURE_MIN_BYTES = 12_000
+CAPTURE_MIN_BYTES = 4_000   # 320x240 推流下的有效帧阈值（原 640x480 为 12000）
 CAPTURE_RETRIES = 5
 CAPTURE_RETRY_DELAY = 0.3
 CAPTURE_WARMUP = 2.5
@@ -466,11 +570,12 @@ def page_response(body):
 
 async def serve_page(connection, request, *, combined_ports=()):
     combined = connection.local_address[1] in combined_ports
-    if request.path == "/control":
+    path = request.path.split("?", 1)[0]
+    if path == "/control":
         if request.headers.get("Origin") != "http://" + request.headers.get("Host", ""):
             return connection.respond(HTTPStatus.FORBIDDEN, "Origin mismatch\n")
         return None
-    if combined and request.path == "/state":
+    if combined and path == "/state":
         import gimbal
         try:
             pan, tilt = await asyncio.to_thread(gimbal.execute, "status")
@@ -478,20 +583,28 @@ async def serve_page(connection, request, *, combined_ports=()):
                             "Cache-Control": "no-store"}), json.dumps({"pan": pan, "tilt": tilt}).encode())
         except (OSError, gimbal.NeedsCenter):
             return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "Position unavailable\n")
-    if request.path in ("/manual", "/manual/"):
+    if combined and path == "/tele":
+        return Response(200, "OK", Headers({"Content-Type": "application/json",
+                        "Cache-Control": "no-store"}),
+                        json.dumps(TELEMETRY, separators=(",", ":")).encode())
+    if path in ("/race", "/race/", "/manual", "/manual/", "/control", "/control/"):
         if not combined:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
-        return page_response(PAGE.replace(b"<body>", b'<body class="combined">', 1))
-    if request.path == "/captures/index.json":
+        return page_response(CONTROL)
+    if path in ("/gallery", "/gallery/"):
+        if not combined:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+        return page_response(GALLERY)
+    if path == "/captures/index.json":
         if not combined:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
         return Response(200, "OK", Headers({"Content-Type": "application/json",
                         "Cache-Control": "no-store"}),
                         json.dumps({"files": capture_files()}).encode())
-    if request.path.startswith("/captures/"):
+    if path.startswith("/captures/"):
         if not combined:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
-        name = request.path[len("/captures/"):]
+        name = path[len("/captures/"):]
         # Only a plain .jpg file name may be read; reject traversal and dotfiles.
         if Path(name).name != name or not name.endswith(".jpg"):
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
@@ -502,7 +615,7 @@ async def serve_page(connection, request, *, combined_ports=()):
         return Response(200, "OK", Headers({"Content-Type": "image/jpeg",
                         "Content-Length": str(len(data)),
                         "Cache-Control": "no-store"}), data)
-    if request.path != "/":
+    if path != "/":
         return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
     return page_response(HOME if combined else PAGE)
 
@@ -1092,6 +1205,7 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
     previous = "ONE"
     generation = 0
     release_message = None
+    last_sensor_center = 0.0
     while True:
         deadline = last + (SESSION_TIMEOUT if release_message else MOTION_TIMEOUT)
         try:
@@ -1117,9 +1231,11 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
             await ws.send(f"pause {generation}")
         if msg is None:
             continue
+        last = now   # 收到任何消息都算活动（gimbal/alarm 等分支不再漏刷新 last）
         if isinstance(msg, str) and msg.startswith("gimbal "):
             action = msg[7:]
             if not gimbal_session or action not in ("status", "left", "right", "up", "down", "center", "taunt"):
+                print(f"invalid gimbal action: {action!r}", flush=True)
                 raise ValueError
             if release_message is None:
                 await gimbal_session.request(action)
@@ -1134,6 +1250,51 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
             continue
         if msg in ("alarm on", "alarm off"):
             alarm.request(msg == "alarm on" and release_message is None)
+            continue
+        if msg == "ping":
+            last = now
+            await ws.send("pong")
+            continue
+        if msg in ("avoid on", "avoid off"):
+            last = now
+            try:
+                writer.write(b"ONW" if msg == "avoid on" else b"ONR")
+                await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+            except (OSError, TimeoutError):
+                pass
+            if msg == "avoid on":
+                try:
+                    import gimbal
+                    last_sensor_center = now
+                    await asyncio.to_thread(gimbal.center_sensor)
+                except (OSError, ImportError):
+                    pass
+            await ws.send(msg)
+            continue
+        if msg == "follow off" or msg.startswith("follow on"):
+            last = now
+            if msg.startswith("follow on"):
+                if mode is not None and mode.busy():
+                    await ws.send("follow error 请先停止当前模式")
+                    continue
+                await follow_start(ws, writer, msg[9:].strip())
+            else:
+                await follow_stop(writer)
+                try:
+                    await apply_speed()
+                except (OSError, TimeoutError):
+                    pass
+                await ws.send("follow off")
+            continue
+        if isinstance(msg, str) and msg.startswith("throttle "):
+            last = now
+            if not FOLLOW["active"]:
+                try:
+                    value = max(20, min(100, int(msg.split()[1])))
+                    writer.write(f"ONV{value:03d}".encode("ascii"))
+                    await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+                except (ValueError, IndexError, OSError, TimeoutError):
+                    pass
             continue
         if isinstance(msg, str) and (msg in ("mode", "mode stop") or msg.startswith("mode ")):
             last = now
@@ -1223,9 +1384,14 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
             release_message = None
             continue
         if msg not in COMMANDS:
+            print(f"invalid command: {msg!r}", flush=True)
             raise ValueError
         if release_message is not None:
             msg = "ONE"
+        if FOLLOW["active"]:
+            # 颜色跟随接管车轮：忽略手动/心跳运动指令，仍回 ack 维持会话。
+            await ws.send("ack " + msg)
+            continue
         # 循迹（内建于守护进程）运行中按遥控：立刻退出循迹、转入手动。
         # 这里不发 ONE —— 由守护进程自己判断：避障中则丢弃，否则退出循迹执行。
         if mode is not None and mode.name in DAEMON_MODES:
@@ -1236,6 +1402,15 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
                 await ir.stop()  # the page takes the wheels from the IR remote
             writer.write(msg.encode("ascii"))
             await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+        # 避障开启时：行驶过程中把超声波舵机固定在中间（90°）
+        if msg != "ONE" and TELEMETRY.get("on") and TELEMETRY.get("safe", 1) == 1:
+            if now - last_sensor_center >= 1.0:
+                last_sensor_center = now
+                try:
+                    import gimbal
+                    await asyncio.to_thread(gimbal.center_sensor)
+                except (OSError, ImportError):
+                    pass
         previous = msg
         await ws.send("ack " + msg)
 
@@ -1244,16 +1419,22 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
     if combined_ports:
         import gimbal  # fail at startup if the integrated service lacks its driver
     owner = asyncio.Lock()
+    active = {"ws": None}
     camera = Camera()
     publisher = Publisher()
     speeds = Speeds()
     ir = IrRemote(ir_program, motor_port) if ir_program else None
 
     async def handle(ws):
-        if owner.locked():
-            await ws.close(4001, "busy")
-            return
+        # 新连接接管控制权：先关掉旧连接，等它释放 owner 锁
+        previous = active.get("ws")
+        if previous is not None and previous is not ws:
+            try:
+                await previous.close(4000, "superseded")
+            except Exception:
+                pass
         async with owner:
+            active["ws"] = ws
             if ir is not None:
                 await ir.stop()  # 页面接管：先让红外遥控断开电机服务
             writer = None
@@ -1265,15 +1446,80 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
             mode = None
             code, reason = 1000, "disconnected"
             try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection("127.0.0.1", motor_port), 1)
-                writer.write(b"ONE")
-                writer.write(f"ONV{speeds.data['global']:03d}".encode("ascii"))
-                await writer.drain()
-                # The C server closes a second connection immediately.
-                peer = asyncio.create_task(reader.read(1))
-                tasks.append(peer)
-                if (await asyncio.wait([peer], timeout=0.08))[0]:
+                # 读守护进程的遥测行（T,dist,ir,lcr,mode,avoid,speed）；
+                # 对端关闭时 link_down 置位。0.08s 内就关闭说明后台忙/拒绝。
+                writer = None
+
+                async def motor_pump(reader, down):
+                    buf = b""
+                    try:
+                        while True:
+                            chunk = await reader.read(4096)
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b"\n" in buf:
+                                line, buf = buf.split(b"\n", 1)
+                                text = line.decode("ascii", "replace").strip()
+                                if text.startswith("T,"):
+                                    parts = text[2:].split(",")
+                                    if len(parts) >= 6:
+                                        try:
+                                            tele = dict(
+                                                on=True,
+                                                d=int(parts[0]), ir=int(parts[1]),
+                                                s=int(parts[2]), m=int(parts[3]),
+                                                a=int(parts[4]), v=int(parts[5]))
+                                            if len(parts) >= 7:
+                                                tele["safe"] = int(parts[6])
+                                            if len(parts) >= 8:
+                                                tele["ph"] = int(parts[7])
+                                            TELEMETRY.update(tele)
+                                        except ValueError:
+                                            pass
+                    except (ConnectionClosed, OSError):
+                        pass
+                    finally:
+                        TELEMETRY["on"] = False
+                        down.set()
+                        print("motor pump ended", flush=True)
+
+                for attempt in range(8):
+                    link_down = asyncio.Event()
+                    try:
+                        reader, writer = await asyncio.wait_for(
+                            asyncio.open_connection("127.0.0.1", motor_port), 1)
+                    except (OSError, TimeoutError):
+                        writer = None
+                        await asyncio.sleep(0.15)
+                        continue
+                    try:
+                        writer.write(b"ONE")
+                        writer.write(f"ONV{speeds.data['global']:03d}".encode("ascii"))
+                        await writer.drain()
+                    except OSError:
+                        pass
+                    motor_task = asyncio.create_task(motor_pump(reader, link_down))
+                    try:
+                        await asyncio.wait_for(link_down.wait(), 0.08)
+                    except TimeoutError:
+                        pass
+                    if link_down.is_set():
+                        print(f"motor attempt {attempt}: rejected", flush=True)
+                        # 守护进程还连着旧客户端 → 等它退出再重试
+                        motor_task.cancel()
+                        writer.close()
+                        try:
+                            await writer.wait_closed()
+                        except OSError:
+                            pass
+                        writer = None
+                        await asyncio.sleep(0.15)
+                        continue
+                    tasks.append(motor_task)
+                    break
+                if writer is None:
+                    print("motor connect failed after retries", flush=True)
                     raise ConnectionError
                 await ws.send("ready")
                 alarm_task = asyncio.create_task(alarm.run(ws))
@@ -1282,7 +1528,8 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
                 pump = asyncio.create_task(forward(ws, writer, alarm, gimbal_session, mode, camera, ir, publisher, speeds))
                 tasks.append(pump)
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                if peer in done:
+                if motor_task in done:
+                    print("motor task ended -> motor unavailable", flush=True)
                     raise ConnectionError
                 pump.result()
             except ConnectionClosed:
@@ -1294,6 +1541,14 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
             except ValueError:
                 code, reason = 4004, "invalid command"
             finally:
+                print(f"session end: code={code} reason={reason}", flush=True)
+                TELEMETRY["on"] = False
+                if active.get("ws") is ws:
+                    active["ws"] = None
+                try:
+                    await follow_stop(writer)
+                except Exception:
+                    pass
                 if mode is not None:
                     try:
                         await mode.stop()
@@ -1321,6 +1576,7 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
                     await asyncio.gather(gimbal_session.task, return_exceptions=True)
                 await ws.close(code, reason)
 
+    asyncio.create_task(_host_status_loop())
     async with AsyncExitStack() as stack:
         if ir is not None:
             await ir.start()

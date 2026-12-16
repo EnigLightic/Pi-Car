@@ -19,10 +19,10 @@
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 18px 16px 28px;
+    padding: 16px 14px 30px;
     background: var(--bg);
     color: var(--text);
-    font: 16px/1.5 -apple-system, "Segoe UI", "Noto Sans SC", "PingFang SC", sans-serif;
+    font: 15px/1.5 -apple-system, "Segoe UI", "Noto Sans SC", "PingFang SC", sans-serif;
     -webkit-text-size-adjust: 100%;
   }
   header {
@@ -30,7 +30,13 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
+  }
+  .head-right { display: flex; align-items: center; gap: 8px; }
+  .gallery-link {
+    font-size: 12.5px; color: #9db6cf; text-decoration: none;
+    border: 1px solid var(--line); background: var(--card);
+    padding: 4px 12px; border-radius: 999px; white-space: nowrap;
   }
   h1 { margin: 0; font-size: 20px; letter-spacing: .04em; }
   .pill {
@@ -45,6 +51,26 @@
   .pill.wait { background: rgba(201, 133, 42, .18); color: #e0a95e; }
   .pill.bad { background: rgba(184, 74, 74, .18); color: #e08585; }
 
+  .safety {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: #12202e;
+    border: 1px solid #1e3a55;
+    border-radius: 12px;
+    padding: 9px 12px;
+    margin-bottom: 13px;
+    font-size: 12.5px;
+    color: #9db6cf;
+  }
+  .safety .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: #34d399; flex: none;
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, .18);
+  }
+  .safety b { font-weight: 600; color: #cfe3f7; }
+  .safety span.sub { color: #7b8fa4; }
+
   a.primary {
     display: block;
     text-decoration: none;
@@ -52,26 +78,29 @@
     background: linear-gradient(135deg, #1d3b5c, #16283c);
     border: 1px solid #2b4b6d;
     border-radius: 14px;
-    padding: 18px;
+    padding: 16px;
     margin-bottom: 18px;
   }
   a.primary:active { transform: scale(.995); }
-  a.primary .big { display: block; font-size: 19px; font-weight: 600; }
-  a.primary .sub { display: block; margin-top: 4px; font-size: 13px; color: #9db6cf; }
+  a.primary .big { display: block; font-size: 18px; font-weight: 600; }
+  a.primary .sub { display: block; margin-top: 3px; font-size: 12.5px; color: #9db6cf; }
+  a.secondary {
+    display: block; margin: -10px 0 16px; padding: 9px 12px;
+    font-size: 12.5px; color: #8fb4d6; text-decoration: none;
+    border: 1px dashed #2a3d52; border-radius: 10px;
+  }
 
-  h2.sec { font-size: 14px; color: var(--muted); font-weight: 600; margin: 0 0 10px; letter-spacing: .06em; }
-
-  .grid { display: grid; gap: 12px; }
-  @media (min-width: 720px) { .grid { grid-template-columns: 1fr 1fr 1fr; } }
+  h2.sec { font-size: 13px; color: var(--muted); font-weight: 600; margin: 0 0 9px; letter-spacing: .06em; }
 
   .card {
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: 14px;
-    padding: 14px;
+    padding: 13px 14px;
+    margin-bottom: 10px;
   }
   .card h3 {
-    margin: 0 0 6px;
+    margin: 0 0 5px;
     font-size: 16px;
     display: flex;
     align-items: center;
@@ -81,12 +110,12 @@
   .tag { font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 999px; background: var(--off); color: var(--muted); }
   .tag.run { background: rgba(47, 158, 94, .2); color: #6fd39a; }
   .tag.busy { background: rgba(201, 133, 42, .2); color: #e0a95e; }
-  .desc { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .desc { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
   .now {
-    margin: 0 0 12px;
-    font-size: 13px;
+    margin: 0 0 10px;
+    font-size: 12.5px;
     color: #b7c3d1;
-    min-height: 20px;
+    min-height: 18px;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
@@ -94,8 +123,8 @@
   button {
     flex: 1;
     font: inherit;
-    font-size: 15px;
-    padding: 11px 8px;
+    font-size: 14px;
+    padding: 10px 8px;
     border-radius: 10px;
     border: 1px solid var(--line);
     background: #202836;
@@ -105,10 +134,12 @@
   button:disabled { opacity: .4; cursor: not-allowed; }
   button.go { background: #1f5237; border-color: #2b6b48; }
   button.ghost { background: transparent; }
+  button.on { background: #1f5237; border-color: #2b6b48; }
 
   button.stop {
     width: 100%;
-    margin-top: 16px;
+    margin-top: 4px;
+    margin-bottom: 16px;
     padding: 15px;
     font-size: 17px;
     font-weight: 600;
@@ -121,9 +152,9 @@
   button.stop:active { background: #502525; }
 
   pre#log {
-    margin: 16px 0 0;
-    padding: 12px;
-    height: 130px;
+    margin: 14px 0 0;
+    padding: 11px 12px;
+    height: 120px;
     overflow-y: auto;
     background: #0b0e13;
     border: 1px solid var(--line);
@@ -135,41 +166,60 @@
     overflow-wrap: anywhere;
   }
 
+  /* ---- 速度与参数 ---- */
   .speed-global { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .speed-global label { font-size: 14px; color: var(--muted); }
-  .speed-global input[type="range"] { flex: 1 1 160px; accent-color: var(--on); }
-  .speed-global output { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2em; text-align: right; }
-  .hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .speed-global label { font-size: 13px; color: #c8d3e0; font-weight: 600; }
+  .speed-global input[type="range"] { flex: 1 1 150px; accent-color: var(--on); }
+  .speed-global output { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2em; text-align: right; color: #7dd3fc; }
+  .hint { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .speed-mode { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
-  .speed-mode h3 { margin: 0 0 8px; font-size: 15px; }
+  .speed-mode h3 { margin: 0 0 8px; font-size: 14.5px; }
   .speed-mode .tag { margin-left: 8px; }
-  .speed-mode .eff { float: right; font-size: 12px; color: var(--muted); font-weight: 400; }
-  .speed-mode .fields { display: flex; gap: 8px; flex-wrap: wrap; }
-  .speed-mode label { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .speed-mode .eff { float: right; font-size: 11px; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+  .speed-mode .fields { display: flex; gap: 7px; flex-wrap: wrap; }
+  .speed-mode .fields label {
+    flex: 1 1 52px;
+    min-width: 0;
+    display: flex; flex-direction: column; gap: 3px;
+    font-size: 10.5px; color: var(--muted); letter-spacing: .05em;
+  }
   .speed-mode input[type="number"] {
-    width: 60px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--line);
-    background: #0b0e13; color: var(--text); font: inherit; font-size: 14px;
+    width: 100%; min-width: 0; padding: 8px 4px; border-radius: 9px; border: 1px solid #2a3140;
+    background: #0f141b; color: var(--text); font: inherit; font-size: 14px;
+    text-align: center; font-variant-numeric: tabular-nums;
   }
   .speed-mode input[type="number"]:disabled { opacity: .45; }
   .speed-mode .row { margin-top: 8px; }
-  .speed-mode .row button { font-size: 13px; padding: 8px; }
-  .speed-mode .row button.on { background: #1f5237; border-color: #2b6b48; }
+  .speed-mode .row button { font-size: 12.5px; padding: 8px; }
   #speedStatus { margin: 10px 0 0; font-size: 12px; color: var(--muted); min-height: 16px; }
-  #records { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+  #records { list-style: none; margin: 9px 0 0; padding: 0; display: grid; gap: 8px; }
   #records:empty { display: none; }
-  #records li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; color: var(--muted); }
+  #records li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 12.5px; color: var(--muted); }
   #records button { flex: 0 0 auto; font-size: 12px; padding: 6px 12px; }
+
+  @media (min-width: 720px) {
+    .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>cherry5 小车</h1>
-  <span class="pill" id="link">连接中…</span>
+  <span class="head-right">
+    <a class="gallery-link" href="/gallery/">图库</a>
+    <span class="pill" id="link">连接中…</span>
+  </span>
 </header>
 
-<a class="primary" href="/manual/">
-  <span class="big">手动遥控与摄像 →</span>
-  <span class="sub">车轮遥控 · 云台 · 嘲讽 · 警报 · 实时画面</span>
+<div class="safety">
+  <span class="dot"></span>
+  <b>避障保护 · 可选</b>
+  <span class="sub">在控制页「避障控制」开启后，手动驾驶时超声 / 红外避障生效</span>
+</div>
+
+<a class="primary" href="/control/">
+  <span class="big">小车控制 →</span>
+  <span class="sub">虚拟摇杆 · 实时图传 · 云台 · 循迹/避障</span>
 </a>
 
 <h2 class="sec">自动模式</h2>
@@ -196,7 +246,7 @@
 
   <article class="card">
     <h3>超声波避障 <span class="tag" id="tag-csbbz">空闲</span></h3>
-    <p class="desc">CH12 舵机左右扫测距，40 cm 内停车后退并转向。</p>
+    <p class="desc">CH12 舵机扫测距，40 cm 内停车后退并转向。</p>
     <p class="now" id="now-csbbz">—</p>
     <div class="row">
       <button class="go" data-start="csbbz">启动</button>
@@ -207,8 +257,8 @@
 
 <button class="stop" id="stopAll">停 车</button>
 
-<h2 class="sec">速度配置</h2>
-<section class="card speed" aria-label="速度配置">
+<h2 class="sec">速度与参数</h2>
+<section class="card" aria-label="速度配置">
   <div class="speed-global">
     <label for="globalSpeed">全局速度</label>
     <input id="globalSpeed" type="range" min="20" max="100" step="1" value="50">
@@ -225,7 +275,7 @@
     </div>
     <div class="row">
       <button class="ghost" data-follow="xj1" data-value="default">默认</button>
-      <button class="ghost" data-follow="xj1" data-value="global">全局</button>
+      <button class="ghost" data-follow="xj1" data-value="global">跟随全局</button>
     </div>
   </div>
 
@@ -240,7 +290,7 @@
     </div>
     <div class="row">
       <button class="ghost" data-follow="bz" data-value="default">默认</button>
-      <button class="ghost" data-follow="bz" data-value="global">全局</button>
+      <button class="ghost" data-follow="bz" data-value="global">跟随全局</button>
     </div>
   </div>
 
@@ -253,7 +303,7 @@
     </div>
     <div class="row">
       <button class="ghost" data-follow="csbbz" data-value="default">默认</button>
-      <button class="ghost" data-follow="csbbz" data-value="global">全局</button>
+      <button class="ghost" data-follow="csbbz" data-value="global">跟随全局</button>
     </div>
   </div>
 
@@ -457,7 +507,7 @@ function connect() {
   ws.onopen = () => {
     setLink("已连接", "wait");
     clearInterval(heartbeat);
-    heartbeat = setInterval(() => send("ONE"), 300);
+    heartbeat = setInterval(() => send("ping"), 300);
   };
 
   ws.onmessage = (event) => {
@@ -538,7 +588,9 @@ function connect() {
     clearTimeout(speedTimer);
     applyState();
     speedStatus.textContent = "未连接：速度配置暂不可用";
-    if (event.code === 4001) {
+    if (event.code === 4000) {
+      setLink("已被新页面接管", "bad");
+    } else if (event.code === 4001) {
       setLink("其他设备正在控制", "bad");
       logLine("另一个浏览器正占用控制权，稍后自动重连");
       retryTimer = setTimeout(connect, 5000);

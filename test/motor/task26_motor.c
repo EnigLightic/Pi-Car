@@ -54,6 +54,16 @@ enum {
 #define IR_BOTH_TURN_MS 450    /* 双侧红外都挡：转向（bz.c 的 PIVOT_MS） */
 #define HOLD_MS         600    /* 避障结束后的直行缓冲 */
 
+/* ---- 起步助跑 ----
+ * 四轮两两并联：静止起步时部分轮子会因为静摩擦/分流而晚点转起来。
+ * 每次从静止或换向时，先给 KICK_MS 的满占空比把轮子“顶”转，再回落到设定速度。
+ */
+#define KICK_MS         80
+#define KICK_PWM        100
+
+/* ---- 遥测 ---- */
+#define TELEMETRY_MS    100     /* 每 100ms 向已连接的客户端上报一行 */
+
 /* ---- 循迹参数（取自 trace/xj1.c） ---- */
 #define XJ_GO           35
 #define XJ_TURN         50
@@ -71,7 +81,8 @@ enum {
 enum motion {
     STOPPED, FORWARD, BACK, LEFT, RIGHT, FORWARD_LEFT, FORWARD_RIGHT,
     BACK_LEFT, BACK_RIGHT, TURN_ROUND, PIVOT_LEFT, PIVOT_RIGHT, HOLD, RESUME,
-    START_XUNJI, SET_SPEED, SET_XJ_GO, SET_XJ_TURN, SET_XJ_BACK, INVALID
+    START_XUNJI, SET_SPEED, SET_XJ_GO, SET_XJ_TURN, SET_XJ_BACK,
+    AVOID_ON, AVOID_OFF, INVALID
 };
 
 /* Signed PWM: A is the left side and B is the right side. */
@@ -86,7 +97,8 @@ static const struct { const char *name; int a, b; } drive[] = {
     [HOLD] = {"hold", 0, 0}, [RESUME] = {"resume", 0, 0},
     [START_XUNJI] = {"xunji", 0, 0}, [SET_SPEED] = {"speed", 0, 0},
     [SET_XJ_GO] = {"xj-go", 0, 0}, [SET_XJ_TURN] = {"xj-turn", 0, 0},
-    [SET_XJ_BACK] = {"xj-back", 0, 0}
+    [SET_XJ_BACK] = {"xj-back", 0, 0},
+    [AVOID_ON] = {"avoid-on", 0, 0}, [AVOID_OFF] = {"avoid-off", 0, 0}
 };
 
 static int top_speed = SPEED;
@@ -112,6 +124,7 @@ struct controller {
     int speed_digits;
     int speed_value;
     unsigned char speed_key;      /* 'V' 全局 / 'g' 't' 'b' 循迹 */
+    int64_t kick_until;           /* 起步助跑结束时刻 */
 };
 
 static volatile sig_atomic_t exit_requested;
@@ -223,6 +236,83 @@ static void set_motors(bool dry_run, enum motion motion)
 #endif
 }
 
+/* 起步助跑：方向与 set_motors 相同，但非零轮给到 KICK_PWM，顶过静摩擦 */
+static void set_motors_kick(bool dry_run, enum motion motion)
+{
+#ifdef WIFI_NO_GPIO
+    (void)dry_run;
+    (void)motion;
+#else
+    if (dry_run)
+        return;
+
+    softPwmWrite(PWMA, 0);
+    softPwmWrite(PWMB, 0);
+    digitalWrite(AIN1, LOW);
+    digitalWrite(AIN2, LOW);
+    digitalWrite(BIN1, LOW);
+    digitalWrite(BIN2, LOW);
+    if (motion == STOPPED)
+        return;
+
+    int a = drive[motion].a, b = drive[motion].b;
+    if (a != 0)
+        digitalWrite(a > 0 ? AIN1 : AIN2, HIGH);
+    if (b != 0)
+        digitalWrite(b > 0 ? BIN1 : BIN2, HIGH);
+    softPwmWrite(PWMA, a != 0 ? KICK_PWM : 0);
+    softPwmWrite(PWMB, b != 0 ? KICK_PWM : 0);
+#endif
+}
+
+/* 只更新占空比：不重写方向脚、不先清零，调速时无顿挫 */
+static void apply_speed_pwm(bool dry_run, enum motion motion)
+{
+#ifdef WIFI_NO_GPIO
+    (void)dry_run; (void)motion;
+#else
+    if (dry_run || motion == STOPPED)
+        return;
+    int a = scale_pwm(drive[motion].a), b = scale_pwm(drive[motion].b);
+    softPwmWrite(PWMA, abs(a));
+    softPwmWrite(PWMB, abs(b));
+#endif
+}
+
+/* 只在真正起步/反向时给助跑；前进↔斜前进等同向切换不助跑 */
+static int kick_needed(enum motion old, enum motion new)
+{
+    if (old == STOPPED)
+        return 1;
+    if (old == new)
+        return 0;
+    if (drive[old].a != 0 && drive[new].a != 0 &&
+        (drive[old].a > 0) != (drive[new].a > 0))
+        return 1;
+    if (drive[old].b != 0 && drive[new].b != 0 &&
+        (drive[old].b > 0) != (drive[new].b > 0))
+        return 1;
+    return 0;
+}
+
+/* 换方向但不助跑时：直接写新方向脚与占空比，不先清零，避免切换瞬间顿一下 */
+static void set_motors_glide(bool dry_run, enum motion motion)
+{
+#ifdef WIFI_NO_GPIO
+    (void)dry_run; (void)motion;
+#else
+    if (dry_run)
+        return;
+    int a = scale_pwm(drive[motion].a), b = scale_pwm(drive[motion].b);
+    digitalWrite(AIN1, a > 0 ? HIGH : LOW);
+    digitalWrite(AIN2, a < 0 ? HIGH : LOW);
+    digitalWrite(BIN1, b > 0 ? HIGH : LOW);
+    digitalWrite(BIN2, b < 0 ? HIGH : LOW);
+    softPwmWrite(PWMA, abs(a));
+    softPwmWrite(PWMB, abs(b));
+#endif
+}
+
 /* 直接按有符号速度驱动两路（安全层 / 循迹用） */
 static void set_signed(bool dry_run, int a, int b)
 {
@@ -281,12 +371,15 @@ static void set_signed_abs(bool dry_run, int a, int b)
 }
 
 static bool in_xunji;
+static void avoid_reset(void);
+static void xunji_reset(void);
 
 static void stop_motors(struct controller *control, const char *reason)
 {
     set_motors(control->dry_run, STOPPED);
     control->motion = STOPPED;
     control->deadline = 0;
+    control->kick_until = 0;
     char message[48];
     snprintf(message, sizeof message, "stop (%s)", reason);
     trace(message);
@@ -322,6 +415,8 @@ static enum motion ascii_command(unsigned char byte)
     case 'X': return START_XUNJI;   /* 进入内建循迹模式 */
     case 'Z': return HOLD;
     case 'Y': return RESUME;
+    case 'W': return AVOID_ON;   /* 开启安全层避障 */
+    case 'R': return AVOID_OFF;  /* 关闭安全层避障 */
     case 'E':
     case 'F':
     case 'G': case 'H': case 'I': case 'J': case 'K': case 'L':
@@ -392,7 +487,11 @@ static void hold_motors(struct controller *control)
 #endif
     control->motion = STOPPED;
     control->deadline = 0;
+    control->kick_until = 0;
     control->held = true;
+    in_xunji = false;        /* 子进程接管：退出内建循迹与避障流程 */
+    xunji_reset();
+    avoid_reset();
     trace("hold (external mode)");
 }
 
@@ -408,6 +507,9 @@ static void release_motors(struct controller *control)
     }
 #endif
     stop_motors(control, "resume");
+    in_xunji = false;
+    xunji_reset();
+    avoid_reset();
 }
 
 /* ============================================================
@@ -431,6 +533,7 @@ static int     ultra_near = 0;
 static int64_t last_ultra = 0;
 static int     ir_was_blocked = 0;
 static bool    safety_override = false;
+static bool    safety_enabled = false;  /* 安全层总开关，ONW/ONR：默认关，控制页「避障控制」开启 */
 
 static float measure_cm(void)
 {
@@ -470,6 +573,49 @@ static int ir_mask(void)
 #endif
 }
 
+static int64_t last_telemetry = 0;
+
+/* 向已连接的客户端上报一行遥测：
+ *   T,<dist_cm>,<ir_mask>,<lcr>,<mode>,<avoid>,<speed>\n
+ *     dist_cm : -1 无有效回波（或子进程占用）
+ *     ir_mask : bit0 左, bit1 右
+ *     lcr     : bit2 左, bit1 中, bit0 右（1=压黑线）
+ *     mode    : 0 手动/空闲, 1 循迹, 2 子进程模式(held)
+ *     avoid   : 1 安全层正在接管（避障/缓冲）
+ *     speed   : 全局速度 top_speed
+ *     safe    : 1 避障安全层开启, 0 关闭
+ *     phase   : 避障阶段 0 无 1 停车 2 后退 3 停 4 转向 5 直行缓冲
+ */
+static void telemetry_tick(struct controller *control, int64_t now)
+{
+    if (control->fd == -1 || control->dry_run)
+        return;
+    if (now - last_telemetry < TELEMETRY_MS)
+        return;
+    last_telemetry = now;
+
+    int lcr = 0;
+    if (digitalRead(SENSOR_L) == LINE_BLACK) lcr |= 4;
+    if (digitalRead(SENSOR_C) == LINE_BLACK) lcr |= 2;
+    if (digitalRead(SENSOR_R) == LINE_BLACK) lcr |= 1;
+
+    int ir = ir_mask();
+    int dist = -1;
+    if (!control->held) {
+        float d = measure_cm();
+        if (d > 0.0f) dist = (int)(d + 0.5f);
+    }
+    int mode = in_xunji ? 1 : (control->held ? 2 : 0);
+    int avoid = (avoid_phase != AV_NONE || safety_override) ? 1 : 0;
+
+    char line[112];
+    int n = snprintf(line, sizeof line, "T,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                     dist, ir, lcr, mode, avoid, top_speed, safety_enabled ? 1 : 0,
+                     (int)avoid_phase);
+    if (n > 0 && n < (int)sizeof line)
+        (void)send(control->fd, line, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
 static void avoid_reset(void)
 {
     avoid_phase = AV_NONE;
@@ -497,6 +643,8 @@ static bool safety_tick(struct controller *control, int64_t now)
     float d;
 
     if (control->dry_run || control->held)
+        return false;
+    if (!safety_enabled)
         return false;
 
     if (!in_xunji && control->deadline == 0 && avoid_phase == AV_NONE && !ir_was_blocked)
@@ -763,7 +911,7 @@ static bool process_bytes(struct controller *control, const unsigned char *data,
                 value = 100;
             top_speed = value;
             if (!control->held && control->motion != STOPPED)
-                set_motors(control->dry_run, control->motion);
+                apply_speed_pwm(control->dry_run, control->motion);
             char message[32];
             snprintf(message, sizeof message, "speed %d", value);
             trace(message);
@@ -778,6 +926,15 @@ static bool process_bytes(struct controller *control, const unsigned char *data,
             else                            xj_back_speed = value;
             continue;
         }
+        if (motion == AVOID_ON || motion == AVOID_OFF) {
+            safety_enabled = (motion == AVOID_ON);
+            if (!safety_enabled) {
+                avoid_reset();
+                safety_override = false;
+            }
+            trace(safety_enabled ? "avoid on" : "avoid off");
+            continue;
+        }
         if (control->held) {
             control->deadline = 0;
             continue;
@@ -789,8 +946,8 @@ static bool process_bytes(struct controller *control, const unsigned char *data,
             stop_motors(control, "command");
             continue;
         }
-        /* 避障接管期间：方向键丢弃 */
-        if (avoid_phase != AV_NONE || ir_mask() != 0) {
+        /* 避障接管期间：方向键丢弃（dry-run 不读传感器） */
+        if (!control->dry_run && (avoid_phase != AV_NONE || ir_mask() != 0)) {
             control->deadline = 0;
             continue;
         }
@@ -801,7 +958,14 @@ static bool process_bytes(struct controller *control, const unsigned char *data,
             trace("xunji -> manual");
         }
         if (control->motion != motion) {
-            set_motors(control->dry_run, motion);
+            if (kick_needed(control->motion, motion)) {
+                /* 起步/反向先给 KICK_MS 的满占空比，顶过静摩擦再回落 */
+                set_motors_kick(control->dry_run, motion);
+                control->kick_until = now + KICK_MS;
+            } else {
+                set_motors_glide(control->dry_run, motion);
+                control->kick_until = 0;
+            }
             control->motion = motion;
             trace(drive[motion].name);
         }
@@ -873,6 +1037,13 @@ static const char *serve(int listener, struct controller *control)
                 stop_motors(control, "timeout");
         }
 
+        /* 起步助跑结束：回落到设定占空比 */
+        if (control->kick_until != 0 && now >= control->kick_until) {
+            control->kick_until = 0;
+            if (!control->held && control->motion != STOPPED)
+                set_motors(control->dry_run, control->motion);
+        }
+
         if (control->fd != -1 && (sockets[1].revents & POLLIN)) {
             unsigned char data[512];
             ssize_t length = recv(control->fd, data, sizeof data, MSG_DONTWAIT);
@@ -890,6 +1061,7 @@ static const char *serve(int listener, struct controller *control)
         safety_override = safety_tick(control, now);
         if (!safety_override)
             xunji_tick(control, (unsigned int)now);
+        telemetry_tick(control, now);
 
         if (sockets[0].revents & (POLLERR | POLLHUP | POLLNVAL))
             return "listener failed";
@@ -903,6 +1075,7 @@ static const char *serve(int listener, struct controller *control)
             }
             if (control->fd == -1) {
                 control->fd = client;
+                last_telemetry = 0;   /* 新客户端：立即发一帧遥测 */
             } else {
                 close(client);
                 trace("client rejected (controller already connected)");

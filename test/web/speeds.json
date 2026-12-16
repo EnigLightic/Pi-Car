@@ -1,12 +1,12 @@
 {
-  "global": 50,
+  "global": 45,
   "modes": {
     "xj1": {
       "follow": false,
       "params": {
-        "go": 35,
-        "turn": 50,
-        "back": 35
+        "go": 38,
+        "turn": 70,
+        "back": 25
       }
     },
     "bz": {

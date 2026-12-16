@@ -104,3 +104,14 @@ def execute(action):
                 raise ValueError("unknown gimbal action")
             target = (pan, tilt)
         return verify_position(bus, target)
+
+
+SENSOR_REG = 0x06 + 4 * 12   # CH12：超声波避障舵机
+
+
+def center_sensor(angle=90):
+    """把超声波避障舵机固定在中间（默认 90°），避免残留上次扫过的角度。"""
+    with SMBus(1) as bus:
+        prepare_center(bus)
+        bus.write_i2c_block_data(ADDRESS, SENSOR_REG, channel_bytes(angle))
+        return angle

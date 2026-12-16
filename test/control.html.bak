@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>cherry5 · 小车控制</title>
+<style>
+  :root {
+    --bg:#05080c; --line:#1c2836; --text:#e6ecf3; --muted:#7b8fa4;
+    --accent:#34d399; --blue:#7dd3fc; --amber:#fbbf24; --red:#f87171;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; }
+  body {
+    background:var(--bg); color:var(--text);
+    font:14px/1.35 -apple-system,"Segoe UI","Noto Sans SC","PingFang SC",sans-serif;
+    display:flex; flex-direction:column; align-items:center;
+    padding:8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+    overflow:auto; overscroll-behavior:none;
+    user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent;
+  }
+  /* 居中限宽：竖屏像手机，横屏不会拉成一条 */
+  .wrap { width:100%; max-width:520px; display:flex; flex-direction:column; gap:8px; }
+
+  /* 顶部状态栏 */
+  .statusbar { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); flex:none; }
+  .pill { padding:3px 10px; border-radius:999px; background:#2a3140; color:#cfd8e3; font-size:12px; white-space:nowrap; }
+  .pill.ok { background:rgba(52,211,153,.16); color:#6fd39a; }
+  .pill.warn { background:rgba(251,191,36,.16); color:#e0a95e; }
+  .pill.bad { background:rgba(248,113,113,.16); color:#f0a5a5; }
+  .chip b { color:var(--blue); font-variant-numeric:tabular-nums; }
+  .statusbar a.home {
+    margin-left:auto; text-decoration:none; color:#9db6cf;
+    border:1px solid var(--line); padding:3px 10px; border-radius:8px; font-size:12px;
+  }
+
+  /* 视频预览 */
+  .video {
+    position:relative; flex:none; aspect-ratio:16/9; margin:0 auto;
+    width:min(100%, calc(44vh * 16 / 9));
+    border-radius:14px; overflow:hidden; background:#000; border:1px solid var(--line);
+  }
+  #cam { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000; }
+  .nocam {
+    position:absolute; inset:0; display:flex; flex-direction:column; gap:4px;
+    align-items:center; justify-content:center; text-align:center;
+    color:#4a6076; font-size:13px; padding:0 20px;
+  }
+  .nocam small { font-size:11px; color:#3c5065; }
+  .vlabel {
+    position:absolute; left:8px; top:8px; font-size:11px; color:#cfe3f7;
+    background:rgba(6,12,18,.6); padding:3px 9px; border-radius:999px;
+  }
+  .vinfo {
+    position:absolute; right:8px; top:8px; font-size:10.5px; color:#9db6cf;
+    background:rgba(6,12,18,.6); padding:3px 9px; border-radius:999px;
+  }
+  .vinfo b { color:var(--blue); font-variant-numeric:tabular-nums; }
+  .cross { position:absolute; inset:0; pointer-events:none; }
+  .cross::before, .cross::after { content:""; position:absolute; background:rgba(125,211,252,.30); }
+  .cross::before { left:50%; top:0; bottom:0; width:1px; }
+  .cross::after { top:50%; left:0; right:0; height:1px; }
+
+  /* 急停 */
+  .estop {
+    flex:none; height:46px; border-radius:12px; border:1px solid #c0392b;
+    background:#7a1e1e; color:#fff; font:inherit; font-weight:800; font-size:17px;
+    letter-spacing:.3em; box-shadow:0 0 16px rgba(248,113,113,.3);
+  }
+  .estop:active { background:#a32929; }
+
+  /* 四个功能按钮 */
+  .mode-row { display:flex; gap:8px; flex:none; }
+  .fbtn {
+    flex:1; height:46px; border-radius:12px; border:1px solid var(--line);
+    background:#101a24; color:#cfe3f7; font:inherit; font-size:12.5px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+  }
+  .fbtn small { font-size:9.5px; color:#6f8397; }
+  .fbtn.on { border-color:#2b6b48; background:#17311f; color:#8fe3b0; }
+  .fbtn.on small { color:#6fb58b; }
+
+  /* 次级功能（跟随 / 拍照 / 上传） */
+  .extra { display:flex; gap:8px; align-items:center; flex:none; }
+  .extra select, .extra button {
+    flex:1; height:32px; border-radius:9px; border:1px solid var(--line);
+    background:#0e161f; color:#9db6cf; font:inherit; font-size:11.5px; min-width:0;
+  }
+  .extra button.on { border-color:#2b6b48; background:#17311f; color:#8fe3b0; }
+
+  /* 双摇杆 */
+  .sticks { flex:none; display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding-top:4px; }
+  .stick-wrap { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; gap:3px; }
+  .stick {
+    position:relative; width:min(34vw, 132px); aspect-ratio:1; border-radius:50%;
+    background:radial-gradient(circle at 50% 45%, #101c28, #0a121b 66%);
+    border:1px solid #22303f; touch-action:none;
+  }
+  .stick .ring { position:absolute; inset:22px; border-radius:50%; border:1px dashed rgba(125,211,252,.18); pointer-events:none; }
+  .stick .knob {
+    position:absolute; left:50%; top:50%; width:48px; height:48px; border-radius:50%;
+    background:radial-gradient(circle at 35% 30%, #3d5872, #1f2e3f);
+    border:1px solid #4a6885; transform:translate(-50%,-50%);
+    box-shadow:0 4px 14px rgba(0,0,0,.5); pointer-events:none;
+  }
+  .stick .radar { position:absolute; inset:0; width:100%; height:100%; transform:rotate(-90deg); pointer-events:none; }
+  .stick .radar-base { fill:none; stroke:rgba(125,211,252,.12); stroke-width:3; }
+  .stick .radar-arc {
+    fill:none; stroke:var(--accent); stroke-width:3; stroke-linecap:round;
+    stroke-dasharray:276.46; stroke-dashoffset:276.46;
+    transition:stroke-dashoffset .15s linear, stroke .2s;
+  }
+  .radar-num {
+    position:absolute; left:50%; top:5px; transform:translateX(-50%);
+    font-size:10px; color:#9db6cf; font-variant-numeric:tabular-nums; pointer-events:none;
+  }
+  .label { font-size:11.5px; color:#9db6cf; white-space:nowrap; }
+  .sub { font-size:10.5px; color:#516274; white-space:nowrap; }
+  .sub b { color:#7dd3fc; font-variant-numeric:tabular-nums; }
+
+  /* 二次确认 + toast */
+  .modal {
+    position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.55); z-index:20; padding:24px;
+  }
+  .modal.show { display:flex; }
+  .modal .card {
+    background:#0d141c; border:1px solid var(--line); border-radius:14px;
+    padding:18px 20px; text-align:center; max-width:320px; width:100%;
+  }
+  .modal p { font-size:13.5px; color:#cfe3f7; margin-bottom:14px; }
+  .modal button {
+    width:100%; height:42px; border-radius:10px; border:1px solid #2b6b48;
+    background:#17311f; color:#8fe3b0; font:inherit; font-weight:700; font-size:14px;
+  }
+  .toast {
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%);
+    background:rgba(13,20,28,.95); border:1px solid var(--line); color:#cfe3f7;
+    font-size:12px; padding:8px 14px; border-radius:999px; opacity:0;
+    transition:opacity .2s; pointer-events:none; z-index:30; white-space:nowrap;
+  }
+  .toast.show { opacity:1; }
+
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="statusbar">
+  <span class="pill" id="link">连接中…</span>
+  <span class="chip">WiFi <b id="wifi">—</b></span>
+  <span class="chip">电源 <b id="pwr">—</b></span>
+  <span class="chip">模式 <b id="mode">手动</b></span>
+  <a class="home" href="/">首页</a>
+</header>
+
+<div class="video">
+  <div class="nocam" id="nocam">摄像头未启动<small>正在尝试启动 8080 推流…</small></div>
+  <img id="cam" alt="" hidden>
+  <span class="vlabel">摄像头实时画面</span>
+  <span class="vinfo">RTT <b id="rtt">—</b>ms · <b id="fps">—</b>fps</span>
+  <div class="cross"></div>
+</div>
+
+<button id="estop" class="estop">急 停</button>
+
+<div class="mode-row">
+  <button id="btnTrack" class="fbtn">循迹控制<small>黑线轨迹</small></button>
+  <button id="btnAvoid" class="fbtn">避障控制<small>超声波 + 红外</small></button>
+  <button id="btnAlarm" class="fbtn">报警音乐<small>喇叭 / 音符</small></button>
+  <button id="btnCenter" class="fbtn">回 中<small>云台回原位</small></button>
+</div>
+
+<div class="extra">
+  <select id="followColor" aria-label="跟随颜色">
+    <option value="red">🔴 红</option>
+    <option value="green">🟢 绿</option>
+    <option value="blue">🔵 蓝</option>
+    <option value="yellow">🟡 黄</option>
+  </select>
+  <button id="btnFollow">跟随</button>
+  <button id="btnCapture">拍照</button>
+  <button id="btnPublish">上传</button>
+</div>
+
+<div class="sticks">
+  <div class="stick-wrap">
+    <div class="stick" id="stick">
+      <svg class="radar" viewBox="0 0 100 100" aria-hidden="true">
+        <circle class="radar-base" cx="50" cy="50" r="44"></circle>
+        <circle class="radar-arc" id="radarArc" cx="50" cy="50" r="44"></circle>
+      </svg>
+      <div class="ring"></div>
+      <div class="knob"></div>
+      <span class="radar-num" id="radarNum">—</span>
+    </div>
+    <span class="label">小车行驶控制</span>
+    <span class="sub">车速 <b id="speedNum">—</b>%</span>
+  </div>
+  <div class="stick-wrap">
+    <div class="stick" id="gstick">
+      <div class="ring"></div>
+      <div class="knob"></div>
+    </div>
+    <span class="label">云台控制</span>
+    <span class="sub">上/下 · 左/右</span>
+  </div>
+</div>
+
+</div>
+
+<div class="modal" id="modal">
+  <div class="card">
+    <p>已急停：电机已断电、循迹/跟随已停止。</p>
+    <button id="resume">继续操控</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const linkEl = $("link"), wifiEl = $("wifi"), pwrEl = $("pwr"), modeEl = $("mode");
+const rttEl = $("rtt"), fpsEl = $("fps"), cam = $("cam"), nocam = $("nocam");
+const estopBtn = $("estop"), modal = $("modal"), resumeBtn = $("resume"), toastEl = $("toast");
+const btnTrack = $("btnTrack"), btnAvoid = $("btnAvoid"), btnAlarm = $("btnAlarm"), btnCenter = $("btnCenter");
+const followColor = $("followColor"), btnFollow = $("btnFollow"), btnCapture = $("btnCapture"), btnPublish = $("btnPublish");
+const radarArc = $("radarArc"), radarNum = $("radarNum"), speedNum = $("speedNum");
+
+const MOTION_TIMEOUT = 450, SESSION_TIMEOUT = 1500, CIRC = 2 * Math.PI * 44;
+let ws = null, online = false, pending = 0, lastAck = 0, cmd = "ONE";
+let lastPing = 0, modalOpen = false, toastTimer = 0;
+const pingTimes = [];
+function sendPing() {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  pingTimes.push(performance.now());
+  try { ws.send("ping"); } catch (e) {}
+}
+let alarmOn = false, avoidOn = true, trackOn = false, followOn = false;
+let maxSpeed = 50, maxKnown = false, speedSent = -1, speedSentAt = 0;
+
+function setLink(text, kind) { linkEl.textContent = text; linkEl.className = "pill" + (kind ? " " + kind : ""); }
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2200);
+}
+
+/* ---------------- 通用虚拟摇杆 ---------------- */
+function makeStick(el, onChange) {
+  const knob = el.querySelector(".knob");
+  let active = false;
+  const pos = (e) => {
+    const r = el.getBoundingClientRect();
+    let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+    let dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    return {x: dx, y: dy};
+  };
+  const move = (p) => {
+    const r = el.clientWidth / 2 - knob.clientWidth / 2;
+    knob.style.transform = `translate(calc(-50% + ${p.x * r}px), calc(-50% + ${p.y * r}px))`;
+  };
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    active = true;
+    const p = pos(e); move(p); onChange(p, true);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!active || !el.hasPointerCapture(e.pointerId)) return;
+    const p = pos(e); move(p); onChange(p, true);
+  });
+  const end = () => {
+    if (!active) return;
+    active = false;
+    move({x: 0, y: 0});
+    onChange({x: 0, y: 0}, false);
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+  el.addEventListener("lostpointercapture", end);
+}
+
+/* ---------------- 遥测 ---------------- */
+async function pollTelemetry() {
+  try {
+    const r = await fetch("/tele", {cache: "no-store"});
+    const t = await r.json();
+    if (!t || !t.on) { modeEl.textContent = "手动"; return; }
+    /* 雷达环 */
+    if (t.d >= 0) {
+      const frac = Math.max(0.03, Math.min(1, t.d / 120));
+      radarArc.style.strokeDashoffset = String(CIRC * (1 - frac));
+      radarArc.style.stroke = t.d < 25 ? "#f87171" : (t.d < 60 ? "#fbbf24" : "#34d399");
+      radarNum.textContent = t.d + "cm";
+    } else {
+      radarArc.style.strokeDashoffset = String(CIRC);
+      radarNum.textContent = "—";
+    }
+    /* 状态栏 */
+    modeEl.textContent = t.m === 1 ? "循迹" : (t.m === 2 ? "自动" : (t.a === 1 ? "避障" : "手动"));
+    if (typeof t.safe === "number") { avoidOn = t.safe === 1; btnAvoid.classList.toggle("on", avoidOn); }
+    trackOn = t.m === 1;
+    btnTrack.classList.toggle("on", trackOn);
+    if (typeof t.follow === "number") { followOn = t.follow === 1; paintFollow(); }
+    if (typeof t.wifi === "number" && t.wifi) wifiEl.textContent = t.wifi;
+    if (typeof t.pwr === "number") {
+      pwrEl.textContent = t.pwr ? "欠压" : "正常";
+      pwrEl.style.color = t.pwr ? "#f87171" : "#6fd39a";
+    }
+    if (typeof t.v === "number") speedNum.textContent = t.v;
+  } catch (e) { /* ignore */ }
+}
+setInterval(pollTelemetry, 150);
+
+/* ---------------- 状态按钮 ---------------- */
+const DOTS = {red: "🔴", green: "🟢", blue: "🔵", yellow: "🟡"};
+function paintFollow() {
+  const dot = DOTS[followColor.value] || "🔴";
+  btnFollow.textContent = followOn ? dot + " 跟随中" : dot + " 跟随";
+  btnFollow.classList.toggle("on", followOn);
+}
+btnFollow.addEventListener("click", () => {
+  if (!online) return;
+  ws.send(followOn ? "follow off" : "follow on " + followColor.value);
+});
+followColor.addEventListener("change", paintFollow);
+btnCapture.addEventListener("click", () => { if (online) { ws.send("capture"); toast("正在拍照…"); } });
+btnPublish.addEventListener("click", () => { if (online) { ws.send("publish"); toast("正在上传…"); } });
+btnCenter.addEventListener("click", () => { if (online) ws.send("gimbal center"); });
+btnAlarm.addEventListener("click", () => { if (online) ws.send(alarmOn ? "alarm off" : "alarm on"); });
+btnAvoid.addEventListener("click", () => { if (online) ws.send(avoidOn ? "avoid off" : "avoid on"); });
+btnTrack.addEventListener("click", () => { if (online) ws.send(trackOn ? "mode stop" : "mode xj1"); });
+
+/* ---------------- 方向指令与摇杆速度 ---------------- */
+const CMDS = ["ONA", "ONN", "OND", "ONP", "ONB", "ONO", "ONC", "ONM"];
+let cmdIdx = -1;
+function vecToCmd(x, y) {
+  const len = Math.hypot(x, y);
+  if (len < 0.32) { cmdIdx = -1; return "ONE"; }
+  let ang = Math.atan2(x, -y) * 180 / Math.PI;
+  if (ang < 0) ang += 360;
+  let target = Math.round(ang / 45) % 8;
+  if (cmdIdx >= 0 && target !== cmdIdx) {
+    /* 靠近扇区边界时保持原方向，避免指头抖动来回切指令 */
+    const diff = Math.abs(((ang - cmdIdx * 45 + 540) % 360) - 180);
+    if (diff < 32) target = cmdIdx;
+  }
+  cmdIdx = target;
+  return CMDS[target];
+}
+let stickVec = {x: 0, y: 0}, stickActive = false;
+function applyVec() {
+  if (modalOpen || followOn) return;
+  const next = vecToCmd(stickVec.x, stickVec.y);
+  if (next !== cmd) { cmd = next; sendNow(true); }
+}
+let speedTarget = 50, speedCur = 50;
+function setSpeedTarget(p, active) {
+  if (!active) { speedTarget = maxSpeed; return; }
+  const mag = Math.hypot(p.x, p.y);
+  speedTarget = mag > 0.3
+    ? 20 + (maxSpeed - 20) * Math.min(1, (mag - 0.3) / 0.7)
+    : maxSpeed;
+}
+makeStick($("stick"), (p, active) => {
+  stickActive = active;
+  stickVec = p;
+  applyVec();
+  setSpeedTarget(p, active);
+});
+
+/* 云台摇杆：每 160ms 一步 10° */
+let gVec = {x: 0, y: 0};
+makeStick($("gstick"), (p) => { gVec = p; });
+setInterval(() => {
+  if (!online || modalOpen || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (Math.hypot(gVec.x, gVec.y) < 0.35) return;
+  let action;
+  if (Math.abs(gVec.x) > Math.abs(gVec.y)) action = gVec.x > 0 ? "right" : "left";
+  else action = gVec.y > 0 ? "down" : "up";
+  ws.send("gimbal " + action);
+}, 160);
+
+/* ---------------- 急停 + 二次确认 ---------------- */
+function emergencyStop() {
+  if (followOn && online && ws && ws.readyState === WebSocket.OPEN) {
+    followOn = false; paintFollow(); ws.send("follow off");
+  }
+  if (online && ws && ws.readyState === WebSocket.OPEN) ws.send("mode stop");
+  cmd = "ONE";
+  stickActive = false;
+  sendNow(true);
+  modalOpen = true;
+  modal.classList.add("show");
+}
+estopBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); emergencyStop(); });
+resumeBtn.addEventListener("click", () => { modalOpen = false; modal.classList.remove("show"); });
+
+/* ---------------- 键盘（可选） ---------------- */
+const KEYS = {KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1],
+              KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0]};
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space") { e.preventDefault(); emergencyStop(); return; }
+  const k = KEYS[e.code];
+  if (!k) return;
+  e.preventDefault();
+  stickVec.x = Math.max(-1, Math.min(1, stickVec.x + k[0]));
+  stickVec.y = Math.max(-1, Math.min(1, stickVec.y + k[1]));
+  applyVec();
+});
+window.addEventListener("keyup", (e) => {
+  const k = KEYS[e.code];
+  if (!k) return;
+  stickVec.x -= k[0]; stickVec.y -= k[1];
+  applyVec();
+});
+
+/* ---------------- WebSocket ---------------- */
+function sendNow(force = false) {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const elapsed = performance.now() - lastAck;
+  if (elapsed >= SESSION_TIMEOUT) { reconnect(); return; }
+  if (elapsed >= MOTION_TIMEOUT && cmd !== "ONE") cmd = "ONE";
+  if (cmd === "ONE") {
+    if (force) { ws.send("ONE"); pending++; }
+    return;
+  }
+  if (!pending || force) { ws.send(cmd); pending++; }
+}
+function reconnect() {
+  if (ws) { try { ws.close(); } catch (e) {} }
+  ws = null; online = false; pending = 0; cmd = "ONE";
+  lastAck = performance.now();
+  setLink("断开，重连中…", "warn");
+  setTimeout(connect, 1500);
+}
+function connect() {
+  setLink("连接中…", "warn");
+  ws = new WebSocket("ws://" + location.host + "/control");
+  ws.onmessage = (ev) => {
+    const text = String(ev.data);
+    lastAck = performance.now();
+    if (text === "ready") {
+      online = true; pending = 0;
+      setLink("已连接", "ok");
+      ws.send("speed get");
+      ws.send("camera status");
+      ws.send("ONE"); pending++;
+      return;
+    }
+    if (text.startsWith("camera ")) {
+      const state = text.slice(7);
+      if (state === "running" || state === "external") loadCamera(0);
+      else if (state === "stopped") { try { ws.send("camera on"); } catch (e) {} loadCamera(2000); }
+      else if (state === "starting") loadCamera(2000);
+      else if (state.startsWith("error")) toast("摄像头：" + state.slice(5).trim());
+      return;
+    }
+    if (text.startsWith("follow ")) {
+      if (text === "follow on") { followOn = true; paintFollow(); }
+      else if (text === "follow off") { followOn = false; paintFollow(); }
+      else if (text.startsWith("follow error")) toast("跟随启动失败");
+      return;
+    }
+    if (text.startsWith("alarm ")) { alarmOn = text === "alarm on"; btnAlarm.classList.toggle("on", alarmOn); return; }
+    if (text === "avoid on" || text === "avoid off") { avoidOn = text === "avoid on"; btnAvoid.classList.toggle("on", avoidOn); return; }
+    if (text.startsWith("gimbal ")) return;
+    if (text === "pong") {
+      const t = pingTimes.shift();
+      if (t != null) rttEl.textContent = Math.round(performance.now() - t);
+      return;
+    }
+    if (text.startsWith("pause ")) { ws.send("release " + text.slice(6)); cmd = "ONE"; return; }
+    if (text.startsWith("ack ")) { pending = Math.max(0, pending - 1); return; }
+    if (text.startsWith("speed ")) {
+      try {
+        const data = JSON.parse(text.slice(6));
+        if (typeof data.global === "number") {
+          maxSpeed = data.global;
+          maxKnown = true;
+          if (!stickActive) { speedTarget = speedCur = maxSpeed; }
+        }
+      } catch (e) {}
+      return;
+    }
+    if (text.startsWith("mode error") || text.startsWith("capture error") || text.startsWith("publish error")) toast(text);
+    else if (text.startsWith("capture ")) toast("拍照结果：" + text.slice(8));
+    else if (text.startsWith("publish ")) toast("上传结果：" + text.slice(8));
+  };
+  ws.onclose = (event) => {
+    online = false; pending = 0; cmd = "ONE";
+    if (event.code === 4000) { setLink("已被新页面接管", "warn"); return; }
+    setLink("未连接，重试中…", "warn");
+    setTimeout(connect, 2000);
+  };
+  ws.onerror = () => {};
+}
+setInterval(() => {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  /* 速度低通 + 限频：避免摇杆抖动导致速度忽快忽慢 */
+  if (!maxKnown) { if (cmd !== "ONE") sendNow(); return; }
+  speedCur += (speedTarget - speedCur) * 0.35;
+  if (!stickActive) speedCur = speedTarget;
+  const s = Math.round(speedCur);
+  if (s !== speedSent) {
+    const due = performance.now() - speedSentAt >= 200 || !stickActive;
+    if (due && (Math.abs(s - speedSent) >= 3 || !stickActive)) {
+      speedSent = s; speedSentAt = performance.now();
+      ws.send("throttle " + s);
+    }
+  }
+  if (cmd !== "ONE") { sendNow(); return; }
+  if (performance.now() - lastPing > 300) {
+    lastPing = performance.now();
+    sendPing();
+  }
+}, 100);
+setInterval(() => { lastPing = performance.now(); sendPing(); }, 1000);
+
+/* ---------------- FPS ---------------- */
+let frameCount = 0, fpsT0 = performance.now();
+(function fpsLoop(t) {
+  frameCount++;
+  if (t - fpsT0 >= 500) {
+    fpsEl.textContent = Math.round(frameCount * 1000 / (t - fpsT0));
+    frameCount = 0; fpsT0 = t;
+  }
+  requestAnimationFrame(fpsLoop);
+})(performance.now());
+
+/* ---------------- 摄像头 ---------------- */
+let camTimer = null;
+const camBase = (() => {
+  const u = new URL("/", location.href); u.port = "8080"; u.search = "?action=stream";
+  return u.href;
+})();
+function loadCamera(delay) {
+  clearTimeout(camTimer);
+  camTimer = setTimeout(() => { cam.src = camBase + "&t=" + Date.now(); }, delay);
+}
+cam.addEventListener("load", () => { cam.hidden = false; nocam.style.display = "none"; });
+cam.addEventListener("error", () => {
+  cam.hidden = true; nocam.style.display = "flex";
+  loadCamera(5000);
+});
+loadCamera(0);
+
+connect();
+</script>
+</body>
+</html>
