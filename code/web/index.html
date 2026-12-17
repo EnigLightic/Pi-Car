@@ -106,6 +106,15 @@ button:focus-visible { outline: 3px solid #0f9062; outline-offset: 3px; }
 <div class="connect-row"><button type="button" id="connect">连接小车</button>
 <button type="button" id="cameraToggle" class="combined-only" aria-expanded="false" aria-controls="cameraPanel">打开画面</button>
 <p id="msg" role="status"></p></div>
+<div class="connect-row">
+  <select id="followColor" aria-label="跟随颜色">
+    <option value="red">红</option>
+    <option value="green">绿</option>
+    <option value="blue">蓝</option>
+    <option value="yellow">黄</option>
+  </select>
+  <button type="button" id="followToggle" disabled>颜色跟随</button>
+</div>
 <section class="camera-service combined-only" aria-label="摄像头服务">
 <div class="gimbal-heading"><h2>摄像头服务</h2><span id="cameraServiceState" role="status">未连接</span></div>
 <p id="cameraServiceNote">提供 <code>8080</code> 的 MJPEG 推流，可独立开关；下方「打开画面」只控制本页取流，不改变服务状态。</p>
@@ -167,6 +176,9 @@ const beepButton = document.querySelector("#beep");
 const alarmError = document.querySelector("#alarmError");
 const combined = document.body.classList.contains("combined");
 const gimbalButtons = [...document.querySelectorAll("[data-gimbal]")];
+const followColor = document.querySelector("#followColor");
+const followToggle = document.querySelector("#followToggle");
+let followOn = false;
 const angles = document.querySelector("#angles"), gimbalNote = document.querySelector("#gimbalNote");
 const gimbalHint = gimbalNote.textContent;
 let gimbalPending = null, centerNeeded = false;
@@ -308,6 +320,9 @@ function paint() {
   captureButton.textContent = capturePending ? "拍照中…" : "拍照";
   publishButton.disabled = !online || publishPending;
   publishButton.textContent = publishPending ? "上传中…" : "上传到 GitHub";
+  followToggle.disabled = !online;
+  followToggle.textContent = followOn ? "停止跟随" : "颜色跟随";
+  followToggle.classList.toggle("active", followOn);
   cameraServiceState.textContent = !online ? "未连接" : ({
     running: "运行中 · 8080", starting: "启动中…",
     external: "外部服务占用", stopped: "未启动"
@@ -407,6 +422,11 @@ connect.onclick = () => {
           value === "paused" ? "连接暂停，松开后可重试。" : "云台读写失败，可重试。";
       }
       paint();
+    } else if (event.data.startsWith("follow ") && online) {
+      const v = event.data.slice(7);
+      if (v === "on") followOn = true;
+      else if (v === "off") followOn = false;
+      paint();
     } else if (event.data.startsWith("beep ") && online) {
       beepPending = false;
       if (event.data === "beep error") alarmError.textContent = "短警报未能播放，请重试。";
@@ -478,6 +498,7 @@ connect.onclick = () => {
   ws.onclose = event => {
     online = false;
     alarmPlaying = alarmPending = beepPending = false;
+    followOn = false;
     capturePending = false;
     captureNote.textContent = "";
     publishPending = false;
@@ -518,6 +539,10 @@ function sendGimbal(action) {
 for (const button of gimbalButtons) {
   button.onclick = () => sendGimbal(button.dataset.gimbal);
 }
+followToggle.onclick = () => {
+  if (!online || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(followOn ? "follow off" : "follow on " + followColor.value);
+};
 alarmButton.onclick = () => {
   if (!online || alarmPending) return;
   alarmPending = true;

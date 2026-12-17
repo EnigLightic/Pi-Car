@@ -24,6 +24,7 @@ from websockets.http11 import Response
 
 PAGE = Path(__file__).with_name("index.html").read_bytes()
 HOME = Path(__file__).with_name("home.html").read_bytes()
+GALLERY = Path(__file__).with_name("gallery.html").read_bytes()
 COMMANDS = {"ONA", "ONB", "ONC", "OND", "ONE", "ONM", "ONN", "ONO", "ONP",
             "ONQ", "ONS", "ONT"}
 MOTION_TIMEOUT = 0.45
@@ -477,6 +478,10 @@ async def serve_page(connection, request, *, combined_ports=()):
         if not combined:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
         return page_response(PAGE.replace(b"<body>", b'<body class="combined">', 1))
+    if request.path in ("/gallery", "/gallery/"):
+        if not combined:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+        return page_response(GALLERY)
     if request.path == "/captures/index.json":
         if not combined:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
@@ -500,6 +505,77 @@ async def serve_page(connection, request, *, combined_ports=()):
     if request.path != "/":
         return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
     return page_response(HOME if combined else PAGE)
+
+
+FOLLOW = {"proc": None, "task": None, "active": False}
+
+
+async def follow_stop(writer=None):
+    proc, task = FOLLOW["proc"], FOLLOW["task"]
+    FOLLOW["proc"] = None
+    FOLLOW["task"] = None
+    FOLLOW["active"] = False
+    if proc is not None and proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    if task is not None and not task.done():
+        task.cancel()
+    if writer is not None:
+        try:
+            writer.write(b"ONE")
+            await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+        except (OSError, TimeoutError):
+            pass
+
+
+async def follow_start(ws, writer, color="red"):
+    color = color if color in ("red", "green", "blue", "yellow") else "red"
+    if FOLLOW["active"]:
+        await ws.send("follow on")
+        return
+    helper = Path(__file__).with_name("follow.py")
+    if not helper.exists():
+        await ws.send("follow error missing helper")
+        return
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "/usr/bin/python3", str(helper), "--color", color,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        await ws.send("follow error spawn failed")
+        return
+    FOLLOW["proc"] = proc
+    FOLLOW["active"] = True
+    try:
+        writer.write(b"ONV040")
+        await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+    except (OSError, TimeoutError):
+        pass
+
+    async def pump():
+        try:
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                cmd = line.decode("ascii", "ignore").strip().upper()
+                if cmd in COMMANDS:
+                    try:
+                        writer.write(cmd.encode("ascii"))
+                        await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+                    except (OSError, TimeoutError):
+                        break
+        finally:
+            try:
+                writer.write(b"ONE")
+                await asyncio.wait_for(writer.drain(), MOTION_TIMEOUT)
+            except (OSError, TimeoutError):
+                pass
+
+    FOLLOW["task"] = asyncio.create_task(pump())
+    await ws.send("follow on")
 
 
 class Alarm:
@@ -1064,6 +1140,21 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
         if msg in ("alarm on", "alarm off"):
             alarm.request(msg == "alarm on" and release_message is None)
             continue
+        if msg == "follow off" or msg.startswith("follow on"):
+            last = now
+            if msg.startswith("follow on"):
+                if mode is not None and mode.busy():
+                    await ws.send("follow error 请先停止当前模式")
+                    continue
+                await follow_start(ws, writer, msg[9:].strip())
+            else:
+                await follow_stop(writer)
+                try:
+                    await apply_speed()
+                except (OSError, TimeoutError):
+                    pass
+                await ws.send("follow off")
+            continue
         if isinstance(msg, str) and (msg in ("mode", "mode stop") or msg.startswith("mode ")):
             last = now
             if release_message is not None:
@@ -1155,6 +1246,10 @@ async def forward(ws, writer, alarm, gimbal_session=None, mode=None, camera=None
             raise ValueError
         if release_message is not None:
             msg = "ONE"
+        if FOLLOW["active"]:
+            # 颜色跟随接管车轮：忽略本页面的运动指令，仍回 ack 维持会话
+            await ws.send("ack " + msg)
+            continue
         # Repeat movement to refresh the existing C watchdog. One stop suffices.
         if msg != "ONE" or previous != msg:
             if msg != "ONE" and ir is not None:
@@ -1217,6 +1312,10 @@ async def main(port, motor_port, combined_ports=(), ir_program=None):
             except ValueError:
                 code, reason = 4004, "invalid command"
             finally:
+                try:
+                    await follow_stop(writer)
+                except Exception:
+                    pass
                 if mode is not None:
                     try:
                         await mode.stop()
